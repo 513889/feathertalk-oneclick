@@ -1,0 +1,198 @@
+# -*- coding: utf-8 -*-
+"""FeatherTalk 一鍵量產管線 Web 伺服器（FastAPI, 預設 port 8792）。"""
+from __future__ import annotations
+
+import os
+import shutil
+import threading
+import time
+import traceback
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.staticfiles import StaticFiles
+
+from pipeline import (
+    APP_ROOT,
+    JOBS_DIR,
+    create_teacher_from_source,
+    list_teachers,
+    run_lipsync_job,
+    seed_initial_teachers,
+)
+import rules
+
+STATIC_DIR = APP_ROOT / "static"
+STATIC_DIR.mkdir(parents=True, exist_ok=True)
+UPLOADS_DIR = APP_ROOT / "uploads"
+UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+
+HOST = os.environ.get("FT_HOST", "0.0.0.0")
+PORT = int(os.environ.get("FT_PORT", "8792"))
+
+app = FastAPI(title="FeatherTalk 一鍵量產管線", version="1.0.0")
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+JOBS_LOCK = threading.Lock()
+JOBS: dict[str, dict[str, Any]] = {}
+
+
+def _job_log(jid: str, msg: str) -> None:
+    ts = time.strftime("%H:%M:%S")
+    with JOBS_LOCK:
+        j = JOBS.setdefault(jid, {"id": jid, "status": "RUNNING", "logs": []})
+        j["logs"].append(f"[{ts}] {msg}")
+        j["last_message"] = msg
+
+
+def _job_update(jid: str, **kw: Any) -> None:
+    with JOBS_LOCK:
+        j = JOBS.setdefault(jid, {"id": jid, "status": "RUNNING", "logs": []})
+        j.update(kw)
+
+
+@app.on_event("startup")
+def _on_startup() -> None:
+    seed_initial_teachers()
+
+
+@app.get("/", response_class=HTMLResponse)
+def index() -> HTMLResponse:
+    return HTMLResponse((STATIC_DIR / "index.html").read_text(encoding="utf-8"))
+
+
+@app.get("/api/rules")
+def get_rules() -> dict[str, Any]:
+    return {
+        "resolution": f"{rules.TARGET_WIDTH}x{rules.TARGET_HEIGHT}",
+        "fps": rules.TARGET_FPS,
+        "a_train_min_sec": rules.A_TRAIN_MIN_SEC,
+        "a_train_recommended_sec": rules.A_TRAIN_RECOMMENDED_SEC,
+        "a_train_max_sec": rules.A_TRAIN_MAX_SEC,
+        "a_carrier_min_sec": rules.A_CARRIER_MIN_SEC,
+        "allow_carrier_splice": rules.ALLOW_CARRIER_SPLICE,
+        "enable_pingpong_loop": rules.ENABLE_PINGPONG_LOOP,
+        "sync_min_corr": rules.SYNC_MIN_CORR,
+        "sync_max_abs_lag_frames": rules.SYNC_MAX_ABS_LAG_FRAMES,
+        "epochs": rules.FT_EPOCHS,
+        "mouth_weight": rules.FT_MOUTH_WEIGHT,
+    }
+
+
+@app.get("/api/teachers")
+def api_list_teachers() -> dict[str, Any]:
+    return {"teachers": list_teachers()}
+
+
+@app.post("/api/teachers/create")
+async def api_create_teacher(
+    name: str = Form(...),
+    page_url: str = Form(""),
+    target_train_sec: float = Form(rules.A_TRAIN_RECOMMENDED_SEC),
+    a_video: UploadFile | None = File(None),
+) -> dict[str, Any]:
+    if not name.strip():
+        raise HTTPException(400, "請輸入老師名稱")
+    if not page_url.strip() and a_video is None:
+        raise HTTPException(400, "請提供網頁鏈接或上傳 A 影片")
+
+    jid = f"train_{uuid.uuid4().hex[:10]}"
+    saved_a: Path | None = None
+    if a_video is not None and a_video.filename:
+        saved_a = UPLOADS_DIR / f"{jid}_{a_video.filename}"
+        with saved_a.open("wb") as f:
+            shutil.copyfileobj(a_video.file, f)
+
+    _job_update(jid, type="create_teacher", status="RUNNING", name=name.strip(), logs=[])
+
+    def _worker() -> None:
+        try:
+            prof = create_teacher_from_source(
+                name=name.strip(),
+                log_cb=lambda m: _job_log(jid, m),
+                page_url=page_url.strip() or None,
+                uploaded_a_path=saved_a,
+                target_train_sec=max(rules.A_TRAIN_MIN_SEC, min(target_train_sec, rules.A_TRAIN_MAX_SEC)),
+                auto_train=True,
+            )
+            _job_update(jid, status="DONE", result=prof)
+        except Exception as e:
+            _job_log(jid, f"失敗：{e}")
+            _job_update(jid, status="ERROR", error=str(e), traceback=traceback.format_exc())
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": jid, "status": "RUNNING"}
+
+
+@app.post("/api/jobs/infer")
+async def api_infer(
+    teacher_id: str = Form(...),
+    b_audio: UploadFile = File(...),
+    b_ref_video: UploadFile | None = File(None),
+) -> dict[str, Any]:
+    jid = f"infer_{uuid.uuid4().hex[:10]}"
+    j_up = UPLOADS_DIR / jid
+    j_up.mkdir(parents=True, exist_ok=True)
+
+    b_path = j_up / (b_audio.filename or "B_audio.wav")
+    with b_path.open("wb") as f:
+        shutil.copyfileobj(b_audio.file, f)
+
+    b_ref_path: Path | None = None
+    if b_ref_video is not None and b_ref_video.filename:
+        b_ref_path = j_up / f"ref_{b_ref_video.filename}"
+        with b_ref_path.open("wb") as f:
+            shutil.copyfileobj(b_ref_video.file, f)
+
+    _job_update(jid, type="infer", status="RUNNING", teacher_id=teacher_id, logs=[])
+
+    def _worker() -> None:
+        try:
+            res = run_lipsync_job(
+                teacher_id=teacher_id,
+                b_input_path=b_path,
+                job_id=jid,
+                log_cb=lambda m: _job_log(jid, m),
+                b_ref_video_path=b_ref_path,
+            )
+            _job_update(jid, status="DONE", result=res)
+        except Exception as e:
+            _job_log(jid, f"失敗：{e}")
+            _job_update(jid, status="ERROR", error=str(e), traceback=traceback.format_exc())
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": jid, "status": "RUNNING"}
+
+
+@app.get("/api/jobs/{job_id}")
+def api_job_status(job_id: str) -> dict[str, Any]:
+    with JOBS_LOCK:
+        j = JOBS.get(job_id)
+    if not j:
+        raise HTTPException(404, "找不到任務")
+    return j
+
+
+@app.get("/api/jobs/{job_id}/video")
+def api_job_video(job_id: str) -> FileResponse:
+    p = JOBS_DIR / job_id / "C_1080p25.mp4"
+    if not p.exists():
+        raise HTTPException(404, "成片尚未產生")
+    return FileResponse(str(p), media_type="video/mp4", filename=f"{job_id}_C_1080p25.mp4")
+
+
+@app.get("/api/jobs/{job_id}/report")
+def api_job_report(job_id: str) -> FileResponse:
+    p = JOBS_DIR / job_id / "report.txt"
+    if not p.exists():
+        raise HTTPException(404, "文字報告尚未產生")
+    return FileResponse(str(p), media_type="text/plain; charset=utf-8", filename=f"{job_id}_report.txt")
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run(app, host=HOST, port=PORT)

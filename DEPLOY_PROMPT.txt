@@ -1,0 +1,8 @@
+請幫我把這個壓縮包裡的 FeatherTalk 一鍵量產管線（feathertalk_oneclick）部署到我這台電腦上並啟動網頁：
+
+1. 解壓縮此壓縮包到本機資料夾（例如 C:\AI_Tools\feathertalk_oneclick）。
+2. 檢查本機是否有 Python 3.10+、ffmpeg、ffprobe、yt-dlp 與 NVIDIA GPU（nvidia-smi）。若缺少 ffmpeg 或 yt-dlp 請自動安裝。
+3. 在該目錄建立獨立的 Python 虛擬環境（.venv），安裝 requirements.txt 內所有套件。
+4. 若本機有 12GB/16GB 以上 NVIDIA GPU（例如 RTX 5060 Ti 16GB），請同時把開源 FeatherTalk 專案與預訓練語音權重（feather_hubert.pth）部署到本機，並將 pipeline.py 預設切換為本機 GPU 執行；若本機無足夠顯卡，則保留 AutoDL 遠端調度模式。
+5. 執行 start_server.ps1 啟動 FastAPI 服務，確認 http://127.0.0.1:8792/api/rules 與 http://127.0.0.1:8792 正常回傳 200。
+6. 完成後用繁體中文回報：網頁網址、本機 GPU 狀態、以及完整部署路徑。

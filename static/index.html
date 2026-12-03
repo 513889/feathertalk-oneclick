@@ -1,0 +1,200 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FeatherTalk 一鍵量產管線</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --txt:#f1f5f9; --muted:#94a3b8; --pri:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:"Microsoft JhengHei","PingFang TC",sans-serif; background:var(--bg); color:var(--txt); padding:24px; }
+    .wrap { max-width:1120px; margin:0 auto; }
+    h1 { margin:0 0 8px; font-size:24px; }
+    .sub { color:var(--muted); margin-bottom:20px; font-size:14px; }
+    .rules-bar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:20px; }
+    .pill { background:#0b1220; border:1px solid var(--line); padding:6px 12px; border-radius:999px; font-size:13px; color:#cbd5e1; }
+    .grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+    @media (max-width:860px){ .grid { grid-template-columns:1fr; } }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
+    .card h2 { margin:0 0 14px; font-size:18px; }
+    label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+    input[type=text], input[type=number], select, input[type=file] {
+      width:100%; padding:10px; border-radius:8px; border:1px solid var(--line);
+      background:#0f172a; color:var(--txt); font-size:14px;
+    }
+    button { margin-top:14px; width:100%; padding:11px; border:none; border-radius:8px; background:var(--pri); color:#fff; font-size:15px; font-weight:600; cursor:pointer; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    .status-box { margin-top:20px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
+    .log { background:#020617; border:1px solid var(--line); border-radius:8px; padding:12px; font-family:Consolas,monospace; font-size:13px; max-height:220px; overflow:auto; white-space:pre-wrap; }
+    .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin:16px 0; }
+    .mcard { background:#0f172a; border:1px solid var(--line); border-radius:10px; padding:12px; }
+    .mcard .k { font-size:12px; color:var(--muted); }
+    .mcard .v { font-size:20px; font-weight:700; margin-top:4px; }
+    .ok { color:var(--ok); } .warn { color:var(--warn); } .err { color:var(--err); }
+    video { width:100%; max-height:460px; border-radius:10px; background:#000; margin-top:12px; }
+    .actions { display:flex; gap:12px; margin-top:12px; }
+    .actions a { color:#93c5fd; text-decoration:none; border:1px solid var(--line); padding:8px 14px; border-radius:8px; font-size:14px; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>FeatherTalk 一鍵量產管線</h1>
+  <div class="sub">自動扣除前後音樂與經文字卡、同步閘門把關、單一完整載體＋往回格無縫延伸、1080p 25格輸出、跑完自動關機。</div>
+  <div class="rules-bar" id="rulesBar"></div>
+
+  <div class="grid">
+    <!-- 左欄：選擇老師數據庫 + 推論生成 C -->
+    <div class="card">
+      <h2>1. 選擇老師數據庫 → 一鍵生成成片 C</h2>
+      <label>選擇已建庫的老師（可擴充至數十位）</label>
+      <select id="teacherSelect"></select>
+      <div id="teacherInfo" style="font-size:12px;color:#94a3b8;margin-top:6px;"></div>
+
+      <label>上傳 B 音訊（或含音訊的影片，模型只會讀取聲音）</label>
+      <input type="file" id="bAudio" accept="audio/*,video/*" />
+
+      <label>選填：上傳 B 原片（僅供產出後計算 C vs B 對照指標，絕不給模型）</label>
+      <input type="file" id="bRefVideo" accept="video/*" />
+
+      <button id="btnInfer" onclick="startInfer()">開始對嘴推論生成 C（1080p 25格）</button>
+    </div>
+
+    <!-- 右欄：建立新老師數據庫（網頁鏈接或上傳 A） -->
+    <div class="card">
+      <h2>2. 建立新老師數據庫（網頁鏈接或上傳 A）</h2>
+      <label>老師名稱</label>
+      <input type="text" id="tName" placeholder="例如：正明老師" />
+
+      <label>網頁鏈接（支援 enlighten 官網或 YouTube，自動扣音樂與字卡）</label>
+      <input type="text" id="tUrl" placeholder="https://video.enlighten.org.tw/zh-tw/..." />
+
+      <label>或直接上傳 A 影片（最低 120 秒，建議 180–300 秒）</label>
+      <input type="file" id="tFile" accept="video/*" />
+
+      <label>目標訓練長度（秒，硬性規定 120–300 秒）</label>
+      <input type="number" id="tSec" value="180" min="120" max="300" />
+
+      <button id="btnCreate" onclick="startCreateTeacher()">自動取樣＋同步檢查＋建立數據庫並訓練</button>
+    </div>
+  </div>
+
+  <div class="status-box" id="statusBox" style="display:none;">
+    <h2 id="jobTitle">任務進度</h2>
+    <div class="log" id="jobLog"></div>
+    <div id="resultArea" style="display:none;">
+      <div class="metrics" id="metricsGrid"></div>
+      <pre class="log" id="reportText"></pre>
+      <div class="actions" id="resultLinks"></div>
+      <video id="resultVideo" controls></video>
+    </div>
+  </div>
+</div>
+
+<script>
+let teachers = [];
+let pollTimer = null;
+
+async function init() {
+  const r = await fetch('/api/rules').then(x => x.json());
+  document.getElementById('rulesBar').innerHTML = [
+    `輸出規格：${r.resolution} ${r.fps}格`,
+    `A 訓練最低：${r.a_train_min_sec}秒（建議 ${r.a_train_recommended_sec}秒）`,
+    `推論載體：嚴格單一完整連續段＋不足自動往回格`,
+    `同步閘門：相關 >= ${r.sync_min_corr}，延遲 <= ±${r.sync_max_abs_lag_frames}格`,
+    `訓練：${r.epochs}輪 / mouth_w=${r.mouth_weight}`
+  ].map(s => `<span class="pill">${s}</span>`).join('');
+  await refreshTeachers();
+}
+
+async function refreshTeachers() {
+  const d = await fetch('/api/teachers').then(x => x.json());
+  teachers = d.teachers || [];
+  const sel = document.getElementById('teacherSelect');
+  sel.innerHTML = teachers.map(t => `<option value="${t.id}">${t.name}（${t.id}｜${t.status}）</option>`).join('');
+  sel.onchange = showTeacherInfo;
+  showTeacherInfo();
+}
+
+function showTeacherInfo() {
+  const id = document.getElementById('teacherSelect').value;
+  const t = teachers.find(x => x.id === id);
+  document.getElementById('teacherInfo').textContent = t
+    ? `狀態：${t.status}｜建立時間：${t.created_at || '-'}｜同步閘門：${t.sync_gate?.passed ? '通過' : '未通過'}`
+    : '尚無老師數據庫';
+}
+
+async function startCreateTeacher() {
+  const fd = new FormData();
+  fd.append('name', document.getElementById('tName').value);
+  fd.append('page_url', document.getElementById('tUrl').value);
+  fd.append('target_train_sec', document.getElementById('tSec').value);
+  const f = document.getElementById('tFile').files[0];
+  if (f) fd.append('a_video', f);
+  const res = await fetch('/api/teachers/create', { method:'POST', body:fd }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  watchJob(res.job_id, '建立老師數據庫');
+}
+
+async function startInfer() {
+  const tid = document.getElementById('teacherSelect').value;
+  const bf = document.getElementById('bAudio').files[0];
+  if (!tid) return alert('請先選擇老師');
+  if (!bf) return alert('請上傳 B 音訊');
+  const fd = new FormData();
+  fd.append('teacher_id', tid);
+  fd.append('b_audio', bf);
+  const ref = document.getElementById('bRefVideo').files[0];
+  if (ref) fd.append('b_ref_video', ref);
+  const res = await fetch('/api/jobs/infer', { method:'POST', body:fd }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  watchJob(res.job_id, '對嘴推論生成 C');
+}
+
+function watchJob(jid, label) {
+  document.getElementById('statusBox').style.display = 'block';
+  document.getElementById('resultArea').style.display = 'none';
+  document.getElementById('jobTitle').textContent = `${label}（任務 ${jid}）`;
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    const j = await fetch(`/api/jobs/${jid}`).then(x => x.json());
+    document.getElementById('jobLog').textContent = (j.logs || []).join('\n');
+    if (j.status === 'DONE') {
+      clearInterval(pollTimer);
+      await refreshTeachers();
+      if (j.type === 'infer' && j.result) renderResult(jid, j.result);
+    } else if (j.status === 'ERROR') {
+      clearInterval(pollTimer);
+      alert('任務失敗：' + j.error);
+    }
+  }, 3000);
+}
+
+function renderResult(jid, res) {
+  const m = res.metrics || {};
+  document.getElementById('resultArea').style.display = 'block';
+  const cards = [
+    ['綜合判定', m.verdict, m.verdict === '通過' ? 'ok' : 'warn'],
+    ['畫質規格', `${m.resolution} / ${m.fps}fps`, m.spec_1080p25_ok ? 'ok' : 'err'],
+    ['C 與聲音同步', `${m.corr_C_vs_audio}（${m.lag_C_vs_audio_frames >= 0 ? '+' : ''}${m.lag_C_vs_audio_frames}格）`, 'ok'],
+    ['往回格延伸', m.used_pingpong_loop ? '已啟用（無縫折返）' : '未啟用（原段已夠長）', 'ok'],
+    ['人臉偵測率', `${((m.face_detect_rate || 0)*100).toFixed(1)}%`, 'ok'],
+  ];
+  if (m.amplitude_ratio_C_over_B != null) {
+    cards.push(['嘴型幅度比 (C/B)', `${(m.amplitude_ratio_C_over_B*100).toFixed(1)}%`, 'ok']);
+    cards.push(['C vs B 嘴型相關', `${m.corr_C_vs_B_zero_lag}`, 'ok']);
+  }
+  document.getElementById('metricsGrid').innerHTML = cards.map(
+    ([k,v,c]) => `<div class="mcard"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`
+  ).join('');
+  document.getElementById('reportText').textContent = res.report_text || '';
+  document.getElementById('resultLinks').innerHTML = `
+    <a href="/api/jobs/${jid}/video" download>下載成片 C（1080p 25格）</a>
+    <a href="/api/jobs/${jid}/report" download>下載文字報告 (report.txt)</a>
+  `;
+  document.getElementById('resultVideo').src = `/api/jobs/${jid}/video`;
+}
+
+init();
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.log
+*.out
+*.err
+uploads/
+jobs/
+teachers/*/source_raw.mp4
+teachers/*/A_train.mp4
+teachers/*/A_carrier.mp4
+teachers/*/ckpt/*.pth
+*.zip
+autodl_auth.json
+last_instance.json
+sshcfg

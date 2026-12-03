@@ -1,0 +1,585 @@
+# -*- coding: utf-8 -*-
+"""媒體處理工具：網頁鏈接解析、yt-dlp 1080p 下載、講者偵測、同步閘門、往回格延伸、1080p25 轉檔、指標與報告。"""
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import urllib.request
+import wave
+from pathlib import Path
+from typing import Any
+
+import cv2
+import numpy as np
+
+from rules import (
+    A_CARRIER_MIN_SEC,
+    A_CARRIER_TARGET_SEC,
+    A_TRAIN_MAX_SEC,
+    A_TRAIN_MIN_SEC,
+    A_TRAIN_RECOMMENDED_SEC,
+    INTRO_SKIP_SEC,
+    MIN_SPEAKER_RUN_SEC,
+    OUTRO_SKIP_SEC,
+    SYNC_MAX_ABS_LAG_FRAMES,
+    SYNC_MIN_CORR,
+    TARGET_AUDIO_SR,
+    TARGET_FPS,
+    TARGET_HEIGHT,
+    TARGET_WIDTH,
+)
+
+
+def run_cmd(cmd: list[str], timeout: int = 1800) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+
+
+def ffprobe_info(path: Path) -> dict[str, Any]:
+    r = run_cmd(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration:stream=codec_type,width,height,r_frame_rate,avg_frame_rate",
+            "-of",
+            "json",
+            str(path),
+        ],
+        timeout=60,
+    )
+    data = json.loads(r.stdout or "{}")
+    dur = float(data.get("format", {}).get("duration", 0.0) or 0.0)
+    v_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "video"), {})
+    a_stream = next((s for s in data.get("streams", []) if s.get("codec_type") == "audio"), {})
+    fps_str = v_stream.get("avg_frame_rate") or v_stream.get("r_frame_rate") or "0/1"
+    try:
+        num, den = fps_str.split("/")
+        fps = float(num) / float(den) if float(den) != 0 else 0.0
+    except Exception:
+        fps = 0.0
+    return {
+        "duration": round(dur, 3),
+        "width": int(v_stream.get("width", 0) or 0),
+        "height": int(v_stream.get("height", 0) or 0),
+        "fps": round(fps, 3),
+        "has_audio": bool(a_stream),
+    }
+
+
+def resolve_video_url(page_url: str) -> str:
+    """解析網頁鏈接（支援 video.enlighten.org.tw 或直接 YouTube 網址），回傳可供 yt-dlp 下載的網址。"""
+    u = page_url.strip()
+    if any(k in u.lower() for k in ("youtube.com/watch", "youtu.be/")):
+        return u
+    req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+    html = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", errors="replace")
+    for pat in (
+        r"youtube\.com/embed/([A-Za-z0-9_-]{6,})",
+        r"youtu\.be/([A-Za-z0-9_-]{6,})",
+        r"youtube\.com/watch\?v=([A-Za-z0-9_-]{6,})",
+    ):
+        m = re.search(pat, html, flags=re.I)
+        if m:
+            return f"https://www.youtube.com/watch?v={m.group(1)}"
+    m_mp4 = re.search(r"https?://[^\"'\s<>]+?\.mp4[^\"'\s<>]*", html, flags=re.I)
+    if m_mp4:
+        return m_mp4.group(0)
+    raise ValueError(f"無法從網頁解析影片來源：{page_url}")
+
+
+def download_video_1080p(page_url: str, out_mp4: Path) -> dict[str, Any]:
+    """下載最高 1080p 影片並合併成 mp4。"""
+    video_url = resolve_video_url(page_url)
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmpl = str(out_mp4.with_suffix(".%(ext)s"))
+    run_cmd(
+        [
+            "yt-dlp",
+            "-f",
+            "bv*[height<=1080]+ba/b[height<=1080]/best",
+            "--merge-output-format",
+            "mp4",
+            "-o",
+            tmpl,
+            video_url,
+        ],
+        timeout=1800,
+    )
+    info = ffprobe_info(out_mp4)
+    return {"video_url": video_url, "path": str(out_mp4), **info}
+
+
+def normalize_video_1080p25(
+    src_mp4: Path,
+    dst_mp4: Path,
+    keep_audio: bool = True,
+    start_sec: float | None = None,
+    duration_sec: float | None = None,
+) -> dict[str, Any]:
+    """統一轉成 1920x1080、25fps、yuv420p（可選裁切與保留音訊）。"""
+    dst_mp4.parent.mkdir(parents=True, exist_ok=True)
+    cmd = ["ffmpeg", "-v", "error", "-y"]
+    if start_sec is not None:
+        cmd += ["-ss", f"{start_sec:.3f}"]
+    if duration_sec is not None:
+        cmd += ["-t", f"{duration_sec:.3f}"]
+    vf = (
+        f"fps={TARGET_FPS},"
+        f"scale={TARGET_WIDTH}:{TARGET_HEIGHT}:force_original_aspect_ratio=decrease,"
+        f"pad={TARGET_WIDTH}:{TARGET_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
+    )
+    cmd += [
+        "-i",
+        str(src_mp4),
+        "-vf",
+        vf,
+        "-vsync",
+        "cfr",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "medium",
+        "-crf",
+        "18",
+        "-pix_fmt",
+        "yuv420p",
+    ]
+    if keep_audio:
+        cmd += ["-c:a", "aac", "-ar", str(TARGET_AUDIO_SR), "-ac", "1", "-b:a", "192k"]
+    else:
+        cmd += ["-an"]
+    cmd.append(str(dst_mp4))
+    run_cmd(cmd, timeout=1800)
+    return ffprobe_info(dst_mp4)
+
+
+def extract_wav_16k(src_media: Path, dst_wav: Path) -> float:
+    """從影片或音檔抽出 16kHz 單聲道 WAV，回傳秒數。"""
+    dst_wav.parent.mkdir(parents=True, exist_ok=True)
+    run_cmd(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(src_media),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            str(TARGET_AUDIO_SR),
+            "-c:a",
+            "pcm_s16le",
+            str(dst_wav),
+        ],
+        timeout=600,
+    )
+    return ffprobe_info(dst_wav)["duration"]
+
+
+def detect_speaker_segments(src_mp4: Path) -> list[tuple[int, int]]:
+    """逐秒偵測人臉，扣除片頭音樂、經文字卡、片尾音樂，回傳連續講者段落 [(start_s, end_s), ...]。"""
+    cap = cv2.VideoCapture(str(src_mp4))
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    total_sec = int(total_frames / fps)
+    haar = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
+    step = max(1, int(round(fps)))
+
+    flags = []
+    for sec in range(total_sec):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, sec * step)
+        ok, frame = cap.read()
+        if not ok:
+            break
+        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        faces = haar.detectMultiScale(gray, 1.1, 4, minSize=(60, 60))
+        flags.append(1 if len(faces) > 0 else 0)
+    cap.release()
+
+    end_limit = max(0, len(flags) - OUTRO_SKIP_SEC)
+    runs: list[tuple[int, int]] = []
+    cur_start = None
+    for t in range(INTRO_SKIP_SEC, end_limit):
+        if flags[t] == 1:
+            if cur_start is None:
+                cur_start = t
+        else:
+            if cur_start is not None:
+                if t - cur_start >= MIN_SPEAKER_RUN_SEC:
+                    runs.append((cur_start, t))
+                cur_start = None
+    if cur_start is not None and end_limit - cur_start >= MIN_SPEAKER_RUN_SEC:
+        runs.append((cur_start, end_limit))
+    return runs
+
+
+def build_a_train_and_carrier(
+    src_mp4: Path,
+    out_dir: Path,
+    target_train_sec: float = A_TRAIN_RECOMMENDED_SEC,
+) -> dict[str, Any]:
+    """
+    從來源影片自動切出：
+    1) A_train.mp4：可拼接多段純講者片段，直到達標長度（>= 120s，預設 180s，上限 300s），1080p 25fps 含音訊。
+    2) A_carrier.mp4：嚴格單一完整連續段落（無剪接點），挑選最長連續講者段（最長取 120s），1080p 25fps 靜音。
+    """
+    out_dir.mkdir(parents=True, exist_ok=True)
+    runs = detect_speaker_segments(src_mp4)
+    total_speaker = sum(b - a for a, b in runs)
+    if total_speaker < A_TRAIN_MIN_SEC:
+        raise ValueError(
+            f"有效講者純畫面總長僅 {total_speaker:.1f} 秒，低於硬性規定最低 {A_TRAIN_MIN_SEC:.0f} 秒，無法建庫訓練。"
+        )
+
+    # 挑選單一最長連續段做 A_carrier（嚴格不剪接）
+    longest = max(runs, key=lambda r: r[1] - r[0])
+    longest_len = longest[1] - longest[0]
+    if longest_len < A_CARRIER_MIN_SEC:
+        raise ValueError(
+            f"最長單一連續講者段僅 {longest_len:.1f} 秒，低於推論載體最低要求 {A_CARRIER_MIN_SEC:.0f} 秒。"
+        )
+    # 避開段落前後各 1 秒邊界，防止切到轉場
+    c_start = longest[0] + 1
+    c_dur = min(longest_len - 2, A_CARRIER_TARGET_SEC)
+    carrier_mp4 = out_dir / "A_carrier.mp4"
+    carrier_info = normalize_video_1080p25(
+        src_mp4, carrier_mp4, keep_audio=False, start_sec=c_start, duration_sec=c_dur
+    )
+
+    # 組裝 A_train（允許拼接多段純講者段落，湊足 target_train_sec，上限 A_TRAIN_MAX_SEC）
+    need = min(max(target_train_sec, A_TRAIN_MIN_SEC), A_TRAIN_MAX_SEC)
+    chosen: list[tuple[int, int]] = []
+    acc = 0.0
+    for a, b in runs:
+        # 避開前後各 1 秒邊界
+        sa, sb = a + 1, b - 1
+        if sb - sa < 3:
+            continue
+        take = min(sb - sa, need - acc)
+        chosen.append((sa, int(sa + take)))
+        acc += take
+        if acc >= need - 0.5:
+            break
+
+    train_mp4 = out_dir / "A_train.mp4"
+    if len(chosen) == 1:
+        a, b = chosen[0]
+        train_info = normalize_video_1080p25(
+            src_mp4, train_mp4, keep_audio=True, start_sec=a, duration_sec=(b - a)
+        )
+    else:
+        parts = []
+        vf = (
+            f"fps={TARGET_FPS},"
+            f"scale={TARGET_WIDTH}:{TARGET_HEIGHT}:force_original_aspect_ratio=decrease,"
+            f"pad={TARGET_WIDTH}:{TARGET_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
+        )
+        for i, (a, b) in enumerate(chosen):
+            parts.append(f"[0:v]trim=start={a}:end={b},setpts=PTS-STARTPTS,{vf}[v{i}]")
+            parts.append(f"[0:a]atrim=start={a}:end={b},asetpts=PTS-STARTPTS[a{i}]")
+        concat_in = "".join(f"[v{i}][a{i}]" for i in range(len(chosen)))
+        parts.append(f"{concat_in}concat=n={len(chosen)}:v=1:a=1[vout][aout]")
+        run_cmd(
+            [
+                "ffmpeg",
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(src_mp4),
+                "-filter_complex",
+                ";".join(parts),
+                "-map",
+                "[vout]",
+                "-map",
+                "[aout]",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "medium",
+                "-crf",
+                "18",
+                "-pix_fmt",
+                "yuv420p",
+                "-c:a",
+                "aac",
+                "-ar",
+                str(TARGET_AUDIO_SR),
+                "-ac",
+                "1",
+                "-b:a",
+                "192k",
+                str(train_mp4),
+            ],
+            timeout=1800,
+        )
+        train_info = ffprobe_info(train_mp4)
+
+    return {
+        "speaker_segments": runs,
+        "total_speaker_sec": total_speaker,
+        "A_train_segments": chosen,
+        "A_train": {"path": str(train_mp4), **train_info},
+        "A_carrier_segment": [c_start, c_start + c_dur],
+        "A_carrier": {"path": str(carrier_mp4), **carrier_info},
+    }
+
+
+def build_pingpong_carrier(carrier_mp4: Path, target_sec: float, out_mp4: Path) -> dict[str, Any]:
+    """
+    若 A_carrier 短於 B 音訊長度，以「正向 → 倒序往回格 → 正向…」無縫折返延伸至 target_sec，
+    完全消除跳格與頓感；若已夠長則直接裁切至 target_sec。
+    輸出統一為 1080p 25fps 靜音影片。
+    """
+    info = ffprobe_info(carrier_mp4)
+    dur = info["duration"]
+    if dur <= 1.0:
+        raise ValueError(f"A_carrier 長度異常：{dur} 秒")
+
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    if dur >= target_sec:
+        res = normalize_video_1080p25(
+            carrier_mp4, out_mp4, keep_audio=False, start_sec=0.0, duration_sec=target_sec
+        )
+        return {"used_pingpong": False, "carrier_orig_sec": dur, **res}
+
+    # 建立單一「正向 + 倒序」無縫循環單元（去頭尾各 1 影格避免靜止停頓）
+    cycle_mp4 = out_mp4.parent / "_pingpong_cycle.mp4"
+    run_cmd(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-i",
+            str(carrier_mp4),
+            "-filter_complex",
+            "[0:v]split=2[f][r];[r]reverse,trim=start_frame=1,setpts=PTS-STARTPTS[rv];[f][rv]concat=n=2:v=1:a=0[v]",
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+            str(cycle_mp4),
+        ],
+        timeout=1800,
+    )
+    # 以 stream_loop 循環到 target_sec 並統一 1080p 25fps
+    vf = (
+        f"fps={TARGET_FPS},"
+        f"scale={TARGET_WIDTH}:{TARGET_HEIGHT}:force_original_aspect_ratio=decrease,"
+        f"pad={TARGET_WIDTH}:{TARGET_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
+    )
+    run_cmd(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-y",
+            "-stream_loop",
+            "-1",
+            "-i",
+            str(cycle_mp4),
+            "-t",
+            f"{target_sec:.3f}",
+            "-vf",
+            vf,
+            "-vsync",
+            "cfr",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "medium",
+            "-crf",
+            "18",
+            "-pix_fmt",
+            "yuv420p",
+            "-an",
+            str(out_mp4),
+        ],
+        timeout=1800,
+    )
+    try:
+        cycle_mp4.unlink(missing_ok=True)
+    except Exception:
+        pass
+    res = ffprobe_info(out_mp4)
+    return {"used_pingpong": True, "carrier_orig_sec": dur, **res}
+
+
+def _read_mouth_opening(mp4_path: Path) -> tuple[np.ndarray, float]:
+    """使用 MediaPipe FaceMesh 逐影格量測嘴唇內側開合比例（以臉高正規化）。"""
+    import mediapipe as mp
+
+    mesh = mp.solutions.face_mesh.FaceMesh(
+        static_image_mode=False,
+        max_num_faces=1,
+        refine_landmarks=True,
+        min_detection_confidence=0.5,
+        min_tracking_confidence=0.5,
+    )
+    cap = cv2.VideoCapture(str(mp4_path))
+    op = []
+    det = []
+    while True:
+        ok, frame = cap.read()
+        if not ok:
+            break
+        h, w = frame.shape[:2]
+        res = mesh.process(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
+        if not res.multi_face_landmarks:
+            op.append(np.nan)
+            det.append(0)
+            continue
+        lm = res.multi_face_landmarks[0].landmark
+        pts = np.array([[p.x * w, p.y * h] for p in lm])
+        face_h = np.linalg.norm(pts[10] - pts[152]) + 1e-6
+        op.append(np.linalg.norm(pts[13] - pts[14]) / face_h)
+        det.append(1)
+    cap.release()
+    mesh.close()
+    arr = np.asarray(op, dtype=float)
+    det_rate = float(np.mean(det)) if det else 0.0
+    idx = np.arange(len(arr))
+    good = ~np.isnan(arr)
+    if good.sum() >= 2:
+        arr = np.interp(idx, idx[good], arr[good])
+    else:
+        arr = np.zeros_like(arr)
+    return arr, det_rate
+
+
+def _audio_envelope_25fps(wav_path: Path) -> np.ndarray:
+    with wave.open(str(wav_path), "rb") as w:
+        sr = w.getframerate()
+        x = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).astype(np.float32)
+    hop = max(1, sr // TARGET_FPS)
+    n = len(x) // hop
+    return np.sqrt(np.mean(x[: n * hop].reshape(n, hop) ** 2, axis=1))
+
+
+def _best_lag_corr(a: np.ndarray, b: np.ndarray, max_lag: int = 25) -> tuple[float, int, float]:
+    n = min(len(a), len(b))
+    if n < 30:
+        return 0.0, 0, 0.0
+    az = (a[:n] - a[:n].mean()) / (a[:n].std() + 1e-9)
+    bz = (b[:n] - b[:n].mean()) / (b[:n].std() + 1e-9)
+    best_c, best_l = -2.0, 0
+    lag0 = float(np.corrcoef(az, bz)[0, 1])
+    for L in range(-max_lag, max_lag + 1):
+        c = float(np.corrcoef(az[L:], bz[: n - L])[0, 1]) if L >= 0 else float(np.corrcoef(az[: n + L], bz[-L:])[0, 1])
+        if c > best_c:
+            best_c, best_l = c, L
+    return round(best_c, 3), int(best_l), round(lag0, 3)
+
+
+def check_sync_gate(mp4_path: Path, wav_path: Path | None = None) -> dict[str, Any]:
+    """同步閘門檢查：確認影片嘴型與聲音確實對齊。"""
+    tmp_wav = None
+    if wav_path is None:
+        tmp_wav = mp4_path.with_suffix(".gate_16k.wav")
+        extract_wav_16k(mp4_path, tmp_wav)
+        wav_path = tmp_wav
+    op, det_rate = _read_mouth_opening(mp4_path)
+    env = _audio_envelope_25fps(wav_path)
+    if tmp_wav is not None:
+        try:
+            tmp_wav.unlink(missing_ok=True)
+        except Exception:
+            pass
+    best_corr, best_lag, lag0 = _best_lag_corr(op, env, max_lag=25)
+    passed = (best_corr >= SYNC_MIN_CORR) and (abs(best_lag) <= SYNC_MAX_ABS_LAG_FRAMES) and (det_rate >= 0.95)
+    return {
+        "passed": passed,
+        "best_corr": best_corr,
+        "best_lag_frames": best_lag,
+        "lag0_corr": lag0,
+        "face_detect_rate": round(det_rate, 4),
+        "threshold_corr": SYNC_MIN_CORR,
+        "threshold_max_lag": SYNC_MAX_ABS_LAG_FRAMES,
+    }
+
+
+def evaluate_output_and_write_report(
+    c_mp4: Path,
+    b_wav: Path,
+    report_txt: Path,
+    metrics_json: Path,
+    teacher_name: str,
+    used_pingpong: bool,
+    b_ref_mp4: Path | None = None,
+) -> dict[str, Any]:
+    """計算成片 C 的量化指標並產出 JSON 與繁體中文人話文字報告。"""
+    c_info = ffprobe_info(c_mp4)
+    op_c, det_c = _read_mouth_opening(c_mp4)
+    env = _audio_envelope_25fps(b_wav)
+    c_aud_corr, c_aud_lag, c_aud_lag0 = _best_lag_corr(op_c, env, max_lag=25)
+    c_range = round(float(np.percentile(op_c, 95) - np.percentile(op_c, 5)), 4)
+
+    metrics: dict[str, Any] = {
+        "teacher": teacher_name,
+        "output_video": str(c_mp4),
+        "resolution": f"{c_info['width']}x{c_info['height']}",
+        "fps": c_info["fps"],
+        "duration_sec": c_info["duration"],
+        "spec_1080p25_ok": (c_info["width"] == TARGET_WIDTH and c_info["height"] == TARGET_HEIGHT and abs(c_info["fps"] - TARGET_FPS) < 0.2),
+        "used_pingpong_loop": used_pingpong,
+        "face_detect_rate": round(det_c, 4),
+        "mouth_open_range_C": c_range,
+        "corr_C_vs_audio": c_aud_corr,
+        "lag_C_vs_audio_frames": c_aud_lag,
+        "corr_C_vs_audio_lag0": c_aud_lag0,
+        "amplitude_ratio_C_over_B": None,
+        "corr_C_vs_B_zero_lag": None,
+        "corr_B_vs_audio": None,
+        "verdict": "通過" if (c_aud_corr >= SYNC_MIN_CORR and abs(c_aud_lag) <= SYNC_MAX_ABS_LAG_FRAMES and det_c >= 0.95) else "需人眼複檢",
+    }
+
+    if b_ref_mp4 is not None and b_ref_mp4.exists():
+        op_b, _ = _read_mouth_opening(b_ref_mp4)
+        b_range = float(np.percentile(op_b, 95) - np.percentile(op_b, 5)) + 1e-9
+        b_aud_corr, b_aud_lag, _ = _best_lag_corr(op_b, env, max_lag=25)
+        cb_corr, cb_lag, cb_lag0 = _best_lag_corr(op_c, op_b, max_lag=25)
+        metrics["amplitude_ratio_C_over_B"] = round(c_range / b_range, 3)
+        metrics["corr_C_vs_B_zero_lag"] = cb_lag0
+        metrics["corr_C_vs_B_best"] = [cb_corr, cb_lag]
+        metrics["corr_B_vs_audio"] = [b_aud_corr, b_aud_lag]
+
+    metrics_json.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    lines = [
+        f"FeatherTalk 對嘴生成質檢報告",
+        f"========================================",
+        f"老師：{teacher_name}",
+        f"成片路徑：{c_mp4}",
+        f"畫質規格：{metrics['resolution']} / {metrics['fps']} fps / {metrics['duration_sec']} 秒（1080p 25格檢查：{'通過' if metrics['spec_1080p25_ok'] else '未達標'}）",
+        f"推論載體模式：{'單一連續段 + 往回格（Ping-Pong）無縫延伸' if used_pingpong else '單一完整連續段（無剪接、無需折返）'}",
+        f"人臉偵測率：{metrics['face_detect_rate']*100:.1f}%",
+        f"C 嘴型與聲音同步相關：{c_aud_corr:.3f}（延遲 {c_aud_lag:+d} 影格，門檻 >= {SYNC_MIN_CORR} 且延遲在 ±{SYNC_MAX_ABS_LAG_FRAMES} 格內）",
+    ]
+    if metrics["amplitude_ratio_C_over_B"] is not None:
+        lines.append(f"嘴型開合幅度（C 相對 B 原片）：{metrics['amplitude_ratio_C_over_B']*100:.1f}%")
+        lines.append(f"C 與 B 嘴型零延遲相關：{metrics['corr_C_vs_B_zero_lag']:.3f}")
+    else:
+        lines.append(f"C 嘴型開合幅度（p95-p5）：{c_range:.4f}")
+    lines.append(f"綜合判定：{metrics['verdict']}")
+    report_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return metrics
