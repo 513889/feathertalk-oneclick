@@ -15,12 +15,16 @@ from local_gpu_runner import DEFAULT_FT_DIR, infer_local, train_teacher_local
 
 
 def _use_local_gpu() -> bool:
-    mode = os.environ.get("FT_BACKEND", "auto").lower()
-    if mode == "local":
-        return True
+    """後端預設為本機 GPU。只有明確設定 FT_BACKEND=autodl 才會走 AutoDL。"""
+    mode = os.environ.get("FT_BACKEND", "local").lower()
     if mode == "autodl":
         return False
-    return (DEFAULT_FT_DIR / "feather_hubert.pth").exists()
+    if not (DEFAULT_FT_DIR / "feather_hubert.pth").exists():
+        raise RuntimeError(
+            f"找不到本機 FeatherTalk（{DEFAULT_FT_DIR}）。請先執行部署，或設定環境變數 FEATHERTALK_DIR 指向 FeatherTalk 目錄；"
+            "若要改用 AutoDL，請設定 FT_BACKEND=autodl 與 AUTODL_RELAY_DIR。"
+        )
+    return True
 from media_utils import (
     build_a_train_and_carrier,
     build_pingpong_carrier,

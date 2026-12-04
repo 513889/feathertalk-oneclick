@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 import urllib.request
@@ -20,12 +21,22 @@ from rules import (
     TARGET_WIDTH,
 )
 
-RELAY_DIR = Path(r"C:\Users\ye\autodl-relay")
-AUTH_JSON = RELAY_DIR / "autodl_auth.json"
-INST_JSON = RELAY_DIR / "last_instance.json"
-SSH_CFG = RELAY_DIR / "sshcfg"
-SSH_BASE = ["ssh", "-F", str(SSH_CFG), "adl"]
-SCP_BASE = ["scp", "-F", str(SSH_CFG)]
+RELAY_DIR = Path(os.environ["AUTODL_RELAY_DIR"]) if os.environ.get("AUTODL_RELAY_DIR") else None
+
+
+def _require_autodl() -> Path:
+    if RELAY_DIR is None or not RELAY_DIR.exists():
+        raise RuntimeError(
+            "未設定 AutoDL：請設定環境變數 AUTODL_RELAY_DIR（內含 autodl_auth.json、last_instance.json、sshcfg），"
+            "並設定 FT_BACKEND=autodl 才會使用雲端顯卡。預設為本機 GPU。"
+        )
+    return RELAY_DIR
+
+AUTH_JSON = RELAY_DIR / "autodl_auth.json" if RELAY_DIR else None
+INST_JSON = RELAY_DIR / "last_instance.json" if RELAY_DIR else None
+SSH_CFG = RELAY_DIR / "sshcfg" if RELAY_DIR else None
+SSH_BASE = ["ssh", "-F", str(SSH_CFG), "adl"] if SSH_CFG else ["ssh", "adl"]
+SCP_BASE = ["scp", "-F", str(SSH_CFG)] if SSH_CFG else ["scp"]
 
 REMOTE_FT = "/root/autodl-tmp/FeatherTalk"
 REMOTE_PY = "/root/envs/latentsync/bin/python"
@@ -64,6 +75,7 @@ def _sh(cmd: list[str], timeout: int = 1800) -> subprocess.CompletedProcess:
 
 
 def power_on_and_wait(log_cb: Callable[[str], None], max_attempts: int = 30) -> None:
+    _require_autodl()
     uuid = _get_uuid()
     # 先測試是否已經開機
     r = _sh(SSH_BASE + ["echo READY"], timeout=20)
@@ -112,6 +124,7 @@ def train_teacher_on_autodl(
     auto_poweroff: bool = True,
 ) -> Path:
     """在 AutoDL 上執行 FeatherTalk 單人訓練，完成後拉回 last.pth 並自動關機。"""
+    _require_autodl()
     power_on_and_wait(log_cb)
     try:
         r_dir = f"{REMOTE_PIPE}/teachers/{teacher_id}"
@@ -201,6 +214,7 @@ def infer_on_autodl(
     auto_poweroff: bool = True,
 ) -> Path:
     """在 AutoDL 上執行 FeatherTalk 推論，輸出 1080p 25fps 成片 C 並拉回本機，結束自動關機。"""
+    _require_autodl()
     power_on_and_wait(log_cb)
     try:
         r_job = f"{REMOTE_PIPE}/jobs/{job_id}"
@@ -269,3 +283,4 @@ test -f {r_job}/C_1080p25.mp4
     finally:
         if auto_poweroff:
             power_off_safe(log_cb)
+
