@@ -632,24 +632,38 @@ def check_sync_gate_with_auto_resync(
     if corr < SYNC_MIN_CORR or det < 0.95 or abs(lag) > SYNC_AUTO_RESYNC_MAX_LAG_FRAMES or lag == 0:
         return gate, mp4_path
 
-    tmp = mp4_path.with_name(mp4_path.stem + "_resync_tmp.mp4")
-    resync_av_by_lag(mp4_path, lag, tmp)
-    gate2 = check_sync_gate(tmp)
-    if gate2["passed"]:
-        tmp.replace(mp4_path)
-        for other in companion_mp4s or []:
-            if other.exists() and other.resolve() != mp4_path.resolve():
-                tmp2 = other.with_name(other.stem + "_resync_tmp.mp4")
-                resync_av_by_lag(other, lag, tmp2)
-                tmp2.replace(other)
-        gate2["auto_resync_applied"] = True
-        gate2["pre_resync_lag_frames"] = lag
-        gate2["pre_resync_corr"] = corr
-        return gate2, mp4_path
+    best_gate = None
+    best_applied_lag = None
+    # 兩個方向都試：避免 lag 正負號定義與片源實際偏移不一致
+    for trial_lag in (lag, -lag):
+        tmp = mp4_path.with_name(mp4_path.stem + f"_resync_tmp_{trial_lag}.mp4")
+        try:
+            resync_av_by_lag(mp4_path, trial_lag, tmp)
+            gate2 = check_sync_gate(tmp)
+        except Exception as e:
+            tmp.unlink(missing_ok=True)
+            gate["auto_resync_error"] = str(e)
+            continue
+        if gate2["passed"]:
+            tmp.replace(mp4_path)
+            for other in companion_mp4s or []:
+                if other.exists() and other.resolve() != mp4_path.resolve():
+                    tmp2 = other.with_name(other.stem + "_resync_tmp.mp4")
+                    resync_av_by_lag(other, trial_lag, tmp2)
+                    tmp2.replace(other)
+            gate2["auto_resync_applied"] = True
+            gate2["pre_resync_lag_frames"] = lag
+            gate2["pre_resync_corr"] = corr
+            gate2["applied_resync_lag_frames"] = trial_lag
+            return gate2, mp4_path
+        if best_gate is None or float(gate2["best_corr"]) > float(best_gate["best_corr"]):
+            best_gate = gate2
+            best_applied_lag = trial_lag
+        tmp.unlink(missing_ok=True)
 
-    tmp.unlink(missing_ok=True)
     gate["auto_resync_attempted"] = True
-    gate["post_resync"] = gate2
+    gate["post_resync"] = best_gate
+    gate["tried_resync_lag"] = best_applied_lag
     return gate, mp4_path
 
 
