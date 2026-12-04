@@ -1,0 +1,181 @@
+# -*- coding: utf-8 -*-
+"""本機 NVIDIA GPU（如 RTX 5060 Ti 16GB）直接執行 FeatherTalk 訓練與推論，免開 AutoDL。"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+from typing import Callable
+
+from rules import (
+    FT_BATCH_SIZE,
+    FT_EPOCHS,
+    FT_MOUTH_WEIGHT,
+    FT_SAVE_EVERY,
+    FT_TEMPORAL_MOUTH_WEIGHT,
+    TARGET_FPS,
+    TARGET_HEIGHT,
+    TARGET_WIDTH,
+)
+
+DEFAULT_FT_DIR = Path(os.environ.get("FEATHERTALK_DIR", r"D:\AI_Experiments\FeatherTalk"))
+
+
+def _run(cmd: list[str], cwd: Path, log_cb: Callable[[str], None], timeout: int = 21600) -> None:
+    r = subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    if r.returncode != 0:
+        raise RuntimeError(f"本機 GPU 指令失敗 ({' '.join(cmd[:3])})：{(r.stderr or r.stdout)[-1000:]}")
+
+
+def train_teacher_local(
+    teacher_id: str,
+    a_train_mp4: Path,
+    local_ckpt_dst: Path,
+    log_cb: Callable[[str], None],
+    ft_dir: Path = DEFAULT_FT_DIR,
+) -> Path:
+    """使用本機 GPU（如 5060 Ti 16GB）執行 FeatherTalk 專人訓練。"""
+    py = sys.executable
+    work = local_ckpt_dst.parent.parent / "local_work"
+    train_dir = work / "train_A"
+    ckpt_dir = local_ckpt_dst.parent
+    train_dir.mkdir(parents=True, exist_ok=True)
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+
+    train_mp4 = train_dir / "train.mp4"
+    shutil.copy2(a_train_mp4, train_mp4)
+
+    if not (train_dir / "aud_hu.npy").exists():
+        log_cb("本機 GPU：執行訓練素材前處理（抽影格、人臉關鍵點、語音特徵）...")
+        _run(
+            [py, "data_utils/process.py", str(train_mp4), "--feather_hubert_checkpoint", str(ft_dir / "feather_hubert.pth")],
+            cwd=ft_dir,
+            log_cb=log_cb,
+            timeout=3600,
+        )
+
+    if not local_ckpt_dst.exists():
+        log_cb(f"本機 GPU：開始 FeatherTalk 訓練（{FT_EPOCHS} 輪，batch={FT_BATCH_SIZE}，mouth_w={FT_MOUTH_WEIGHT}）...")
+        _run(
+            [
+                py,
+                "train.py",
+                "--dataset_dir", str(train_dir),
+                "--save_dir", str(ckpt_dir),
+                "--model", "feathertalk",
+                "--epochs", str(FT_EPOCHS),
+                "--batchsize", str(FT_BATCH_SIZE),
+                "--save_every", str(FT_SAVE_EVERY),
+                "--mouth_weight", str(FT_MOUTH_WEIGHT),
+                "--temporal_mouth_weight", str(FT_TEMPORAL_MOUTH_WEIGHT),
+            ],
+            cwd=ft_dir,
+            log_cb=log_cb,
+            timeout=28800,
+        )
+        for p in ckpt_dir.glob("*.pth"):
+            if p.name != "last.pth":
+                p.unlink(missing_ok=True)
+    if not local_ckpt_dst.exists():
+        raise FileNotFoundError(f"本機訓練完成但找不到 {local_ckpt_dst}")
+    log_cb(f"本機 GPU 訓練完成：{local_ckpt_dst}")
+    return local_ckpt_dst
+
+
+def infer_local(
+    carrier_ext_mp4: Path,
+    b_wav: Path,
+    local_ckpt: Path,
+    local_out_c_mp4: Path,
+    log_cb: Callable[[str], None],
+    ft_dir: Path = DEFAULT_FT_DIR,
+) -> Path:
+    """使用本機 GPU 執行 FeatherTalk 推論並輸出 1080p 25格成片 C。"""
+    py = sys.executable
+    jdir = local_out_c_mp4.parent
+    infer_dir = jdir / "local_infer_A"
+    infer_dir.mkdir(parents=True, exist_ok=True)
+
+    a_mux = infer_dir / "A.mp4"
+    log_cb("本機 GPU：準備推論畫布與語音特徵...")
+    _run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-i", str(carrier_ext_mp4), "-i", str(b_wav),
+            "-filter:v", f"fps={TARGET_FPS}", "-vsync", "cfr",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", "16000", "-ac", "1", "-shortest",
+            str(a_mux),
+        ],
+        cwd=ft_dir,
+        log_cb=log_cb,
+        timeout=1800,
+    )
+    _run(
+        [py, "data_utils/process.py", str(a_mux), "--feather_hubert_checkpoint", str(ft_dir / "feather_hubert.pth")],
+        cwd=ft_dir,
+        log_cb=log_cb,
+        timeout=3600,
+    )
+    b_feat = jdir / "B_hu.npy"
+    _run(
+        [
+            py, "data_utils/feather_hubert/feather_hubert.py",
+            "--wav", str(b_wav),
+            "--checkpoint", str(ft_dir / "feather_hubert.pth"),
+            "--out", str(b_feat),
+        ],
+        cwd=ft_dir,
+        log_cb=log_cb,
+        timeout=1800,
+    )
+
+    raw_c = jdir / "C_raw.mp4"
+    log_cb("本機 GPU：執行 FeatherTalk 對嘴推論...")
+    _run(
+        [
+            py, "inference.py",
+            "--dataset", str(infer_dir),
+            "--audio_feat", str(b_feat),
+            "--audio_wav", str(b_wav),
+            "--checkpoint", str(local_ckpt),
+            "--model", "feathertalk",
+            "--save_path", str(raw_c),
+        ],
+        cwd=ft_dir,
+        log_cb=log_cb,
+        timeout=7200,
+    )
+
+    vf = (
+        f"fps={TARGET_FPS},"
+        f"scale={TARGET_WIDTH}:{TARGET_HEIGHT}:force_original_aspect_ratio=decrease,"
+        f"pad={TARGET_WIDTH}:{TARGET_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
+    )
+    log_cb("本機 GPU：封裝 1080p 25格成片 C...")
+    _run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-i", str(raw_c), "-i", str(b_wav),
+            "-vf", vf, "-vsync", "cfr",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "192k", "-shortest",
+            str(local_out_c_mp4),
+        ],
+        cwd=ft_dir,
+        log_cb=log_cb,
+        timeout=1800,
+    )
+    shutil.rmtree(infer_dir, ignore_errors=True)
+    raw_c.unlink(missing_ok=True)
+    return local_out_c_mp4

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import time
@@ -10,6 +11,16 @@ from pathlib import Path
 from typing import Any, Callable
 
 from autodl_runner import infer_on_autodl, train_teacher_on_autodl
+from local_gpu_runner import DEFAULT_FT_DIR, infer_local, train_teacher_local
+
+
+def _use_local_gpu() -> bool:
+    mode = os.environ.get("FT_BACKEND", "auto").lower()
+    if mode == "local":
+        return True
+    if mode == "autodl":
+        return False
+    return (DEFAULT_FT_DIR / "feather_hubert.pth").exists()
 from media_utils import (
     build_a_train_and_carrier,
     build_pingpong_carrier,
@@ -185,14 +196,23 @@ def create_teacher_from_source(
     save_teacher(tid, profile)
 
     if auto_train:
-        log_cb("步驟 4/4：啟動 AutoDL GPU 進行專人訓練（完成後自動關機）...")
-        train_teacher_on_autodl(
-            teacher_id=tid,
-            a_train_mp4=a_train_mp4,
-            local_ckpt_dst=tdir / "ckpt" / "last.pth",
-            log_cb=log_cb,
-            auto_poweroff=True,
-        )
+        if _use_local_gpu():
+            log_cb("步驟 4/4：使用本機 NVIDIA GPU（如 5060 Ti 16GB）進行專人訓練...")
+            train_teacher_local(
+                teacher_id=tid,
+                a_train_mp4=a_train_mp4,
+                local_ckpt_dst=tdir / "ckpt" / "last.pth",
+                log_cb=log_cb,
+            )
+        else:
+            log_cb("步驟 4/4：啟動 AutoDL GPU 進行專人訓練（完成後自動關機）...")
+            train_teacher_on_autodl(
+                teacher_id=tid,
+                a_train_mp4=a_train_mp4,
+                local_ckpt_dst=tdir / "ckpt" / "last.pth",
+                log_cb=log_cb,
+                auto_poweroff=True,
+            )
         profile["status"] = "READY"
         save_teacher(tid, profile)
         log_cb(f"老師「{name}」數據庫建置與訓練完成！")
@@ -231,20 +251,32 @@ def run_lipsync_job(
     carrier_ext = jdir / "A_carrier_extended_1080p25.mp4"
     ext_info = build_pingpong_carrier(carrier_src, target_sec=b_dur, out_mp4=carrier_ext)
 
-    log_cb("步驟 3/4：送往 AutoDL 執行 FeatherTalk 推論（完成後自動關機）...")
     out_c = jdir / "C_1080p25.mp4"
     local_ckpt = Path(teacher["local_ckpt_path"]) if teacher.get("local_ckpt_path") else None
-    infer_on_autodl(
-        teacher_id=teacher_id,
-        job_id=job_id,
-        carrier_ext_mp4=carrier_ext,
-        b_wav=b_wav,
-        local_ckpt=local_ckpt,
-        remote_ckpt_fallback=teacher.get("remote_ckpt_path"),
-        local_out_c_mp4=out_c,
-        log_cb=log_cb,
-        auto_poweroff=True,
-    )
+    if _use_local_gpu():
+        log_cb("步驟 3/4：使用本機 NVIDIA GPU 執行 FeatherTalk 推論（1080p 25格）...")
+        if not local_ckpt or not local_ckpt.exists():
+            raise FileNotFoundError(f"本機找不到老師 {teacher_id} 的權重檔：{local_ckpt}")
+        infer_local(
+            carrier_ext_mp4=carrier_ext,
+            b_wav=b_wav,
+            local_ckpt=local_ckpt,
+            local_out_c_mp4=out_c,
+            log_cb=log_cb,
+        )
+    else:
+        log_cb("步驟 3/4：送往 AutoDL 執行 FeatherTalk 推論（完成後自動關機）...")
+        infer_on_autodl(
+            teacher_id=teacher_id,
+            job_id=job_id,
+            carrier_ext_mp4=carrier_ext,
+            b_wav=b_wav,
+            local_ckpt=local_ckpt,
+            remote_ckpt_fallback=teacher.get("remote_ckpt_path"),
+            local_out_c_mp4=out_c,
+            log_cb=log_cb,
+            auto_poweroff=True,
+        )
 
     log_cb("步驟 4/4：計算量化指標並產出文字報告...")
     report_txt = jdir / "report.txt"
