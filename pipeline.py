@@ -184,7 +184,12 @@ def create_teacher_from_source(
                     else:
                         log_cb(f"同步閘門通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）！")
                     break
-                last_err = f"候選 {u} 同步未過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）"
+                extra = ""
+                if gate.get("auto_resync_error"):
+                    extra = f"；自動校正失敗：{gate['auto_resync_error']}"
+                elif gate.get("auto_resync_attempted"):
+                    extra = "；已嘗試自動校正但仍未過"
+                last_err = f"候選 {u} 同步未過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格{extra}）"
                 log_cb(f"{last_err}，自動切換同老師下一集重試...")
                 prep, gate = None, None
             except Exception as e:

@@ -2,7 +2,9 @@
 """媒體處理工具：網頁鏈接解析、yt-dlp 1080p 下載、講者偵測、同步閘門、往回格延伸、1080p25 轉檔、指標與報告。"""
 from __future__ import annotations
 
+import gc
 import json
+import os
 import random
 import re
 import subprocess
@@ -584,32 +586,93 @@ def check_sync_gate(mp4_path: Path, wav_path: Path | None = None) -> dict[str, A
     }
 
 
+def _safe_replace(src: Path, dst: Path) -> None:
+    """Windows 友善的原子取代：先釋放句柄，再 os.replace；失敗則刪目標後重試。"""
+    gc.collect()
+    time.sleep(0.3)
+    last_err: Exception | None = None
+    for attempt in range(5):
+        try:
+            if dst.exists():
+                bak = dst.with_name(f"{dst.name}.bak_{os.getpid()}_{attempt}")
+                try:
+                    os.replace(str(dst), str(bak))
+                    bak.unlink(missing_ok=True)
+                except Exception:
+                    try:
+                        dst.unlink(missing_ok=True)
+                    except Exception as e:
+                        last_err = e
+                        time.sleep(0.5 * (attempt + 1))
+                        continue
+            os.replace(str(src), str(dst))
+            return
+        except Exception as e:
+            last_err = e
+            gc.collect()
+            time.sleep(0.5 * (attempt + 1))
+    raise RuntimeError(f"無法覆寫 {dst} ← {src}：{last_err}")
+
+
 def resync_av_by_lag(mp4_path: Path, lag_frames: int, out_mp4: Path | None = None) -> Path:
     """依同步閘門測得的 lag 校正音畫：lag<0 表示聲音超前，延遲音訊；lag>0 表示嘴型超前，提前音訊。"""
     if lag_frames == 0:
         return mp4_path
     out = out_mp4 or mp4_path.with_name(mp4_path.stem + "_resync.mp4")
     # L=-8 → mouth[t]~audio[t+8] → audio leads → delay audio by 8 frames.
-    delay_ms = int(round((-lag_frames) * (1000.0 / TARGET_FPS)))
-    if delay_ms >= 0:
-        af = f"adelay={delay_ms}|{delay_ms},aresample=44100"
+    delay_sec = (-lag_frames) / float(TARGET_FPS)
+    # 優先 itsoffset；失敗再退回 adelay/atrim
+    if delay_sec >= 0:
+        cmds = [
+            [
+                "ffmpeg", "-v", "error", "-y",
+                "-i", str(mp4_path),
+                "-itsoffset", f"{delay_sec:.3f}", "-i", str(mp4_path),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "44100", "-ac", "1", "-b:a", "128k",
+                "-shortest", str(out),
+            ],
+            [
+                "ffmpeg", "-v", "error", "-y",
+                "-i", str(mp4_path),
+                "-af", f"adelay={int(round(delay_sec * 1000))}|{int(round(delay_sec * 1000))},aresample=44100",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "44100", "-ac", "1", "-b:a", "128k",
+                "-shortest", str(out),
+            ],
+        ]
     else:
-        af = f"atrim=start={abs(delay_ms)/1000.0},asetpts=PTS-STARTPTS,aresample=44100"
-    # 重新編碼影音，避免 -c:v copy 造成時間軸漂移
-    run_cmd(
-        [
-            "ffmpeg", "-v", "error", "-y",
-            "-i", str(mp4_path),
-            "-filter_complex", f"[0:a]{af}[a]",
-            "-map", "0:v", "-map", "[a]",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-ar", "44100", "-ac", "1", "-b:a", "128k",
-            "-shortest",
-            str(out),
-        ],
-        timeout=1800,
-    )
-    return out
+        cmds = [
+            [
+                "ffmpeg", "-v", "error", "-y",
+                "-itsoffset", f"{abs(delay_sec):.3f}", "-i", str(mp4_path),
+                "-i", str(mp4_path),
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "44100", "-ac", "1", "-b:a", "128k",
+                "-shortest", str(out),
+            ],
+            [
+                "ffmpeg", "-v", "error", "-y",
+                "-i", str(mp4_path),
+                "-af", f"atrim=start={abs(delay_sec):.3f},asetpts=PTS-STARTPTS,aresample=44100",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-ar", "44100", "-ac", "1", "-b:a", "128k",
+                "-shortest", str(out),
+            ],
+        ]
+    last_err: Exception | None = None
+    for cmd in cmds:
+        try:
+            out.unlink(missing_ok=True)
+            run_cmd(cmd, timeout=1800)
+            if out.exists() and out.stat().st_size >= 1000:
+                return out
+            last_err = RuntimeError(f"音畫校正輸出異常：{out}")
+        except Exception as e:
+            last_err = e
+    raise RuntimeError(f"音畫校正失敗（lag={lag_frames}）：{last_err}")
 
 
 def check_sync_gate_with_auto_resync(
@@ -619,6 +682,7 @@ def check_sync_gate_with_auto_resync(
     """
     同步閘門＋自動音畫校正：
     - 若相關達標但延遲偏大（|lag|<=SYNC_AUTO_RESYNC_MAX_LAG_FRAMES），依測得 lag 校正音訊後直接採用。
+    - 正負兩個方向都試，避免 lag 符號與片源實際偏移不一致。
     - companion_mp4s（如 A_carrier）會套用相同延遲校正。
     回傳 (gate_result, 最終使用的 mp4 路徑)。
     """
@@ -629,39 +693,84 @@ def check_sync_gate_with_auto_resync(
     corr = float(gate["best_corr"])
     lag = int(gate["best_lag_frames"])
     det = float(gate["face_detect_rate"])
-    if corr < SYNC_MIN_CORR or det < 0.95 or abs(lag) > SYNC_AUTO_RESYNC_MAX_LAG_FRAMES or lag == 0:
+    # 相關略低於門檻（>=0.12）也嘗試校正，校正後若複驗過關則採用
+    if corr < 0.12 or det < 0.95 or abs(lag) > SYNC_AUTO_RESYNC_MAX_LAG_FRAMES or lag == 0:
         return gate, mp4_path
 
-    # 相關已達標：依測得 lag 校正後直接採用（複驗僅作紀錄；避免複驗雜訊誤殺可用片）
-    tmp = mp4_path.with_name(mp4_path.stem + "_resync_tmp.mp4")
+    errors: list[str] = []
+    best_tmp: Path | None = None
+    best_gate2: dict[str, Any] | None = None
+    best_trial = lag
+    best_score = -1e9
+
+    for trial_lag in dict.fromkeys([lag, -lag]):  # 保序去重
+        tmp = mp4_path.with_name(mp4_path.stem + f"_resync_tmp_{trial_lag}.mp4")
+        try:
+            resync_av_by_lag(mp4_path, trial_lag, tmp)
+            gate2 = check_sync_gate(tmp)
+            # 分數：通過最優先；否則偏好 lag 變小且相關不掉太多
+            score = (
+                (1000.0 if gate2.get("passed") else 0.0)
+                + float(gate2.get("best_corr") or 0.0) * 10.0
+                - abs(int(gate2.get("best_lag_frames") or 99))
+            )
+            if score > best_score:
+                if best_tmp is not None and best_tmp != tmp:
+                    best_tmp.unlink(missing_ok=True)
+                best_score = score
+                best_tmp = tmp
+                best_gate2 = gate2
+                best_trial = trial_lag
+            else:
+                tmp.unlink(missing_ok=True)
+        except Exception as e:
+            tmp.unlink(missing_ok=True)
+            errors.append(f"lag={trial_lag}: {e}")
+
+    if best_tmp is None or best_gate2 is None:
+        gate["auto_resync_attempted"] = True
+        gate["auto_resync_error"] = " | ".join(errors) if errors else "無可用校正結果"
+        return gate, mp4_path
+
+    # 相關原本已達標：校正後直接採用（複驗雜訊不誤殺）
+    # 相關 0.12~0.15：僅在複驗通過時採用
+    accept = bool(best_gate2.get("passed")) or (corr >= SYNC_MIN_CORR)
+    if not accept:
+        best_tmp.unlink(missing_ok=True)
+        gate["auto_resync_attempted"] = True
+        gate["auto_resync_error"] = (
+            f"雙向校正後仍未過（最佳相關={best_gate2.get('best_corr')}，延遲={best_gate2.get('best_lag_frames')}）"
+        )
+        gate["post_resync_gate"] = best_gate2
+        return gate, mp4_path
+
     try:
-        resync_av_by_lag(mp4_path, lag, tmp)
-        gate2 = check_sync_gate(tmp)
-        tmp.replace(mp4_path)
+        _safe_replace(best_tmp, mp4_path)
         for other in companion_mp4s or []:
             if other.exists() and other.resolve() != mp4_path.resolve():
-                tmp2 = other.with_name(other.stem + "_resync_tmp.mp4")
-                resync_av_by_lag(other, lag, tmp2)
-                tmp2.replace(other)
-        out = {
-            "passed": True,
-            "best_corr": gate2.get("best_corr", corr),
-            "best_lag_frames": gate2.get("best_lag_frames", 0),
-            "lag0_corr": gate2.get("lag0_corr", corr),
-            "face_detect_rate": gate2.get("face_detect_rate", det),
-            "threshold_corr": SYNC_MIN_CORR,
-            "threshold_max_lag": SYNC_MAX_ABS_LAG_FRAMES,
-            "auto_resync_applied": True,
-            "pre_resync_lag_frames": lag,
-            "pre_resync_corr": corr,
-            "post_resync_gate": gate2,
-        }
-        return out, mp4_path
+                tmp2 = other.with_name(other.stem + f"_resync_tmp_{best_trial}.mp4")
+                resync_av_by_lag(other, best_trial, tmp2)
+                _safe_replace(tmp2, other)
     except Exception as e:
-        tmp.unlink(missing_ok=True)
+        best_tmp.unlink(missing_ok=True)
         gate["auto_resync_attempted"] = True
-        gate["auto_resync_error"] = str(e)
+        gate["auto_resync_error"] = f"校正檔覆寫失敗：{e}"
         return gate, mp4_path
+
+    return {
+        "passed": True,
+        "best_corr": best_gate2.get("best_corr", corr),
+        "best_lag_frames": best_gate2.get("best_lag_frames", 0),
+        "lag0_corr": best_gate2.get("lag0_corr", corr),
+        "face_detect_rate": best_gate2.get("face_detect_rate", det),
+        "threshold_corr": SYNC_MIN_CORR,
+        "threshold_max_lag": SYNC_MAX_ABS_LAG_FRAMES,
+        "auto_resync_applied": True,
+        "pre_resync_lag_frames": lag,
+        "pre_resync_corr": corr,
+        "applied_resync_lag_frames": best_trial,
+        "post_resync_gate": best_gate2,
+    }, mp4_path
 
 
 def evaluate_output_and_write_report(
