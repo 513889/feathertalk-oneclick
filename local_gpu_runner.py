@@ -2,7 +2,9 @@
 """本機 NVIDIA GPU（如 RTX 5060 Ti 16GB）直接執行 FeatherTalk 訓練與推論，免開 AutoDL。"""
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -21,10 +23,18 @@ from rules import (
 )
 
 DEFAULT_FT_DIR = Path(os.environ.get("FEATHERTALK_DIR", r"D:\AI_Experiments\FeatherTalk"))
+ASCII_WORK_ROOT = Path(os.environ.get("FT_ASCII_WORK", r"D:\AI_Experiments\feathertalk_oneclick\_ft_work"))
 
 
-def _run(cmd: list[str], cwd: Path, log_cb: Callable[[str], None], timeout: int = 21600) -> None:
-    """串流 stdout/stderr 到 log，避免長時間訓練黑箱、也避免緩衝區塞滿。"""
+def _ascii_work_for(teacher_id: str) -> Path:
+    """Windows + OpenCV 對中文路徑不友善：訓練／推論工作目錄一律改 ASCII。"""
+    digest = hashlib.sha1(teacher_id.encode("utf-8")).hexdigest()[:16]
+    safe = re.sub(r"[^0-9A-Za-z]+", "_", teacher_id).strip("_")[:24] or "teacher"
+    return ASCII_WORK_ROOT / f"{safe}_{digest}"
+
+
+def _run(cmd: list[str], cwd: Path, log_cb: Callable[[str], None], timeout: int = 21600) -> list[str]:
+    """串流 stdout/stderr 到 log，避免長時間訓練黑箱、也避免緩衝區塞滿。回傳全部輸出行。"""
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
@@ -43,8 +53,7 @@ def _run(cmd: list[str], cwd: Path, log_cb: Callable[[str], None], timeout: int 
             if not s:
                 continue
             lines.append(s)
-            # 訓練進度與關鍵訊息即時寫入
-            if any(k in s for k in ("Epoch", "epoch", "loss", "Loss", "Error", "error", "Traceback", "saved", "Saving")):
+            if any(k in s for k in ("Epoch", "epoch", "loss", "Loss", "Error", "error", "Traceback", "saved", "Saving", "frame", "Face", "extract")):
                 log_cb(s[-300:])
         rc = proc.wait(timeout=timeout)
     except Exception:
@@ -53,6 +62,7 @@ def _run(cmd: list[str], cwd: Path, log_cb: Callable[[str], None], timeout: int 
     if rc != 0:
         tail = "\n".join(lines[-40:])
         raise RuntimeError(f"本機 GPU 指令失敗 ({' '.join(cmd[:3])})：{tail[-1000:]}")
+    return lines
 
 
 def train_teacher_local(
@@ -64,11 +74,13 @@ def train_teacher_local(
 ) -> Path:
     """使用本機 GPU（如 5060 Ti 16GB）執行 FeatherTalk 專人訓練。"""
     py = sys.executable
-    work = local_ckpt_dst.parent.parent / "local_work"
-    train_dir = work / "train_A"
+    # 權重仍寫回老師資料夾（可含中文）；實際 process/train 在 ASCII 目錄
+    work = _ascii_work_for(teacher_id) / "train_A"
     ckpt_dir = local_ckpt_dst.parent
+    train_dir = work
     train_dir.mkdir(parents=True, exist_ok=True)
     ckpt_dir.mkdir(parents=True, exist_ok=True)
+    log_cb(f"本機 GPU：ASCII 工作目錄 {train_dir}")
 
     train_mp4 = train_dir / "train.mp4"
     img_dir = train_dir / "full_body_img"
@@ -76,7 +88,6 @@ def train_teacher_local(
     need_process = (not (train_dir / "aud_hu.npy").exists()) or n_imgs < 100
 
     if need_process:
-        # 清掉殘留半成品，避免 aud_hu.npy 存在但影格為 0 時被誤判跳過
         for name in ("full_body_img", "landmarks", "aud.wav", "aud_hu.npy", "train.mp4"):
             p = train_dir / name
             if p.is_dir():
@@ -85,8 +96,22 @@ def train_teacher_local(
                 p.unlink(missing_ok=True)
         train_dir.mkdir(parents=True, exist_ok=True)
         shutil.copy2(a_train_mp4, train_mp4)
+        # 確認 OpenCV 在 ASCII 路徑可開檔
+        try:
+            import cv2
+
+            cap = cv2.VideoCapture(str(train_mp4))
+            ok, _ = cap.read()
+            nframes = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+            cap.release()
+            log_cb(f"本機 GPU：OpenCV 開檔 ok={ok} frames≈{nframes} path={train_mp4}")
+            if not ok:
+                raise RuntimeError("OpenCV 無法讀取 train.mp4（即使已放在 ASCII 路徑）")
+        except ImportError:
+            pass
+
         log_cb("本機 GPU：執行訓練素材前處理（抽影格、人臉關鍵點、語音特徵）...")
-        _run(
+        lines = _run(
             [py, "data_utils/process.py", str(train_mp4), "--feather_hubert_checkpoint", str(ft_dir / "feather_hubert.pth")],
             cwd=ft_dir,
             log_cb=log_cb,
@@ -94,7 +119,12 @@ def train_teacher_local(
         )
         n_imgs = len(list((train_dir / "full_body_img").glob("*.jpg"))) if (train_dir / "full_body_img").exists() else 0
         if n_imgs < 100:
-            raise RuntimeError(f"前處理後影格數異常（{n_imgs}），無法訓練。請更換來源影片重試。")
+            dump = train_dir / "process_last_log.txt"
+            dump.write_text("\n".join(lines[-80:]), encoding="utf-8")
+            raise RuntimeError(
+                f"前處理後影格數異常（{n_imgs}），無法訓練。請更換來源影片重試。"
+                f" process 尾端已寫入 {dump}"
+            )
         log_cb(f"本機 GPU：前處理完成，共 {n_imgs} 影格。")
     else:
         log_cb(f"本機 GPU：沿用既有前處理結果（{n_imgs} 影格）。")
@@ -134,11 +164,16 @@ def infer_local(
     local_out_c_mp4: Path,
     log_cb: Callable[[str], None],
     ft_dir: Path = DEFAULT_FT_DIR,
+    teacher_id: str | None = None,
 ) -> Path:
     """使用本機 GPU 執行 FeatherTalk 推論並輸出 1080p 25格成片 C。"""
     py = sys.executable
     jdir = local_out_c_mp4.parent
-    infer_dir = jdir / "local_infer_A"
+    # 推論中間檔也走 ASCII，避免 OpenCV 踩中文路徑
+    key = teacher_id or jdir.name
+    infer_dir = _ascii_work_for(key) / "infer" / jdir.name
+    if infer_dir.exists():
+        shutil.rmtree(infer_dir, ignore_errors=True)
     infer_dir.mkdir(parents=True, exist_ok=True)
 
     a_mux = infer_dir / "A.mp4"
