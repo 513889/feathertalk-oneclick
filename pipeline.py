@@ -29,6 +29,7 @@ def _use_local_gpu() -> bool:
 from media_utils import (
     build_a_train_and_carrier,
     build_pingpong_carrier,
+    detect_speaker_segments,
     run_cmd,
     check_sync_gate,
     download_video_1080p,
@@ -377,9 +378,23 @@ def run_full_auto(
             log_cb(f"B 候選 {idx}/{min(len(b_pool), b_max_candidates)}：下載 {u}")
             raw_b = jdir / "B_source_raw.mp4"
             download_video_1080p(u, raw_b)
+            runs = detect_speaker_segments(raw_b)
+            b_start = 25.0
+            if runs:
+                longest = max(runs, key=lambda r: r[1] - r[0])
+                b_start = float(longest[0] + 1)
             b_clip = jdir / "B_clip.mp4"
             run_cmd(
-                ["ffmpeg", "-v", "error", "-y", "-i", str(raw_b), "-t", str(b_max_sec), "-c", "copy", str(b_clip)],
+                [
+                    "ffmpeg", "-v", "error", "-y",
+                    "-ss", f"{b_start:.2f}",
+                    "-i", str(raw_b),
+                    "-t", f"{b_max_sec:.2f}",
+                    "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=25",
+                    "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-ar", "44100", "-ac", "1", "-b:a", "128k",
+                    str(b_clip),
+                ],
                 timeout=900,
             )
             b_url_used = u
@@ -391,7 +406,7 @@ def run_full_auto(
     if b_clip is None:
         raise ValueError(f"所有 B 候選皆失敗。最後錯誤：{last_err}")
 
-    log_cb(f"B 來源確定：{b_url_used}（取前 {b_max_sec:.0f} 秒），開始推論...")
+    log_cb(f"B 來源確定：{b_url_used}（講者實說段 {b_max_sec:.0f} 秒），開始推論...")
     result = run_lipsync_job(
         teacher_id=tid,
         b_input_path=b_clip,
@@ -399,6 +414,27 @@ def run_full_auto(
         log_cb=log_cb,
         b_ref_video_path=b_clip,
     )
-    log_cb(f"一條龍完成：老師={name}，A={a_url}，B={b_url_used}，成片={result['output_video']}")
+
+    side_mp4 = jdir / "C_vs_B_side.mp4"
+    out_c = Path(result["output_video"])
+    b_ref = jdir / "B_ref_1080p25.mp4"
+    if out_c.exists() and b_ref.exists():
+        log_cb("自動合成左右並排對照影片 C_vs_B_side.mp4（左=生成C，右=原片B）...")
+        run_cmd(
+            [
+                "ffmpeg", "-v", "error", "-y",
+                "-i", str(out_c),
+                "-i", str(b_ref),
+                "-filter_complex", "[0:v]scale=960:540[v0];[1:v]scale=960:540[v1];[v0][v1]hstack=inputs=2[v]",
+                "-map", "[v]", "-map", "0:a",
+                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+                "-c:a", "aac", "-b:a", "128k", "-shortest",
+                str(side_mp4),
+            ],
+            timeout=600,
+        )
+        result["side_video"] = str(side_mp4)
+
+    log_cb(f"一條龍完成：老師={name}，A={a_url}，B={b_url_used}，成片={result['output_video']}，並排={side_mp4}")
     return {"teacher": prof, "a_url": a_url, "b_url": b_url_used, "job": result}
 

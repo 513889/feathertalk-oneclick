@@ -99,15 +99,22 @@ def resolve_video_url(page_url: str) -> str:
 
 
 def download_video_1080p(page_url: str, out_mp4: Path) -> dict[str, Any]:
-    """下載最高 1080p 影片並合併成 mp4。"""
+    """下載最高 1080p 影片並合併成 mp4（每次下載前清除舊檔，避免換集時重複讀到舊片）。"""
     video_url = resolve_video_url(page_url)
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    for old in out_mp4.parent.glob(f"{out_mp4.stem}.*"):
+        try:
+            old.unlink()
+        except OSError:
+            pass
     tmpl = str(out_mp4.with_suffix(".%(ext)s"))
     run_cmd(
         [
             sys.executable,
             "-m",
             "yt_dlp",
+            "--force-overwrites",
+            "--no-continue",
             "-f",
             "bv*[height<=1080]+ba/b[height<=1080]/best",
             "--merge-output-format",
@@ -192,27 +199,44 @@ def extract_wav_16k(src_media: Path, dst_wav: Path) -> float:
 
 
 def detect_speaker_segments(src_mp4: Path) -> list[tuple[int, int]]:
-    """逐秒偵測人臉，扣除片頭音樂、經文字卡、片尾音樂，回傳連續講者段落 [(start_s, end_s), ...]。"""
-    cap = cv2.VideoCapture(str(src_mp4))
-    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    total_sec = int(total_frames / fps)
+    """逐秒偵測人臉，扣除片頭音樂、經文字卡、片尾音樂，回傳連續講者段落 [(start_s, end_s), ...]。
+    使用 ffmpeg 串流 1fps 320x180 灰階畫面，30 分鐘 1080p 影片僅需數秒。
+    """
     haar = cv2.CascadeClassifier(cv2.data.haarcascades + "haarcascade_frontalface_default.xml")
-    step = max(1, int(round(fps)))
+    w, h = 320, 180
+    frame_bytes = w * h
+    flags: list[int] = []
 
-    flags = []
-    for sec in range(total_sec):
-        cap.set(cv2.CAP_PROP_POS_FRAMES, sec * step)
-        ok, frame = cap.read()
-        if not ok:
-            break
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        h, w = gray.shape[:2]
-        if w > 640:
-            gray = cv2.resize(gray, (640, int(round(h * 640 / w))), interpolation=cv2.INTER_AREA)
-        faces = haar.detectMultiScale(gray, 1.1, 4, minSize=(35, 35))
-        flags.append(1 if len(faces) > 0 else 0)
-    cap.release()
+    proc = subprocess.Popen(
+        [
+            "ffmpeg",
+            "-v",
+            "error",
+            "-i",
+            str(src_mp4),
+            "-vf",
+            f"fps=1,scale={w}:{h}",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "gray",
+            "-",
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert proc.stdout is not None
+    try:
+        while True:
+            buf = proc.stdout.read(frame_bytes)
+            if len(buf) < frame_bytes:
+                break
+            gray = np.frombuffer(buf, dtype=np.uint8).reshape((h, w))
+            faces = haar.detectMultiScale(gray, 1.1, 4, minSize=(20, 20))
+            flags.append(1 if len(faces) > 0 else 0)
+    finally:
+        proc.stdout.close()
+        proc.wait()
 
     end_limit = max(0, len(flags) - OUTRO_SKIP_SEC)
     runs: list[tuple[int, int]] = []
