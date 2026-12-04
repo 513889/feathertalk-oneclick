@@ -3,7 +3,11 @@ Get-Process python* -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAc
 Start-Sleep 2
 Set-Location D:\AI_Experiments\feathertalk_oneclick
 Remove-Item Env:PYTHONUTF8 -ErrorAction SilentlyContinue
-$env:PYTHONIOENCODING = "utf-8"
+# Pinokio 環境常有 PNPM_HOME/pnpm_home 大小寫重複，會讓 Start-Process 爆掉
+try {
+  $envDrive = Get-Item "Env:\pnpm_home" -ErrorAction SilentlyContinue
+  if ($envDrive) { Remove-Item "Env:\pnpm_home" -ErrorAction SilentlyContinue }
+} catch {}
 git fetch origin main
 git reset --hard origin/main
 $head = (git rev-parse --short HEAD).Trim()
@@ -23,13 +27,13 @@ if (Test-Path run_batch_summary.json) {
 $py = "C:\pinokio\api\latentsync15-numeric-5060-test\env\Scripts\python.exe"
 $marker = "======= RESTART $(Get-Date -Format o) HEAD=$head ======="
 Set-Content -Path run_batch.log -Value $marker -Encoding utf8
-$arg = "-u run_teacher.py 正墩老師,正光老師,正德老師 180 60"
-$p = Start-Process -FilePath $py -ArgumentList $arg -WorkingDirectory "D:\AI_Experiments\feathertalk_oneclick" -RedirectStandardOutput "D:\AI_Experiments\feathertalk_oneclick\run_batch_stdout.log" -RedirectStandardError "D:\AI_Experiments\feathertalk_oneclick\run_batch_stderr.log" -PassThru -WindowStyle Hidden
-Start-Sleep 8
-Write-Host "STARTED_PID=$($p.Id) HAS_EXITED=$($p.HasExited)"
+# 用 cmd start 避開 Start-Process 環境變數重複鍵問題；run_teacher 會自己寫 run_batch.log
+$inner = "cd /d D:\AI_Experiments\feathertalk_oneclick && `"$py`" -u run_teacher.py 正墩老師,正光老師,正德老師 180 60 1>>run_batch_stdout.log 2>>run_batch_stderr.log"
+cmd.exe /c "start `"FT_BATCH`" /min cmd.exe /c `"$inner`""
+Start-Sleep 10
 Write-Host "===PROCS==="
 Get-Process python* -ErrorAction SilentlyContinue | Format-Table Id, CPU, WorkingSet -AutoSize
-Write-Host "===STDOUT==="
-if (Test-Path run_batch_stdout.log) { Get-Content run_batch_stdout.log -Tail 25 -Encoding UTF8 }
+Write-Host "===BATCH_LOG==="
+if (Test-Path run_batch.log) { Get-Content run_batch.log -Tail 20 -Encoding UTF8 }
 Write-Host "===STDERR==="
-if (Test-Path run_batch_stderr.log) { Get-Content run_batch_stderr.log -Tail 25 -Encoding UTF8 }
+if (Test-Path run_batch_stderr.log) { Get-Content run_batch_stderr.log -Tail 20 -Encoding UTF8 }
