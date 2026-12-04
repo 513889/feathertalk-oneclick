@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+import sys
 import urllib.request
 import wave
 from pathlib import Path
@@ -104,7 +105,9 @@ def download_video_1080p(page_url: str, out_mp4: Path) -> dict[str, Any]:
     tmpl = str(out_mp4.with_suffix(".%(ext)s"))
     run_cmd(
         [
-            "yt-dlp",
+            sys.executable,
+            "-m",
+            "yt_dlp",
             "-f",
             "bv*[height<=1080]+ba/b[height<=1080]/best",
             "--merge-output-format",
