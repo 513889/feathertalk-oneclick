@@ -20,6 +20,10 @@ foreach ($t in @("正墩老師", "正光老師", "正德老師")) {
     Get-ChildItem $td -Filter "*_resync*" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
   }
 }
+# 清掉 ASCII 工作目錄殘渣，強制重新 process
+if (Test-Path "_ft_work") {
+  Remove-Item -Recurse -Force "_ft_work" -ErrorAction SilentlyContinue
+}
 if (Test-Path run_batch_summary.json) {
   $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
   Move-Item run_batch_summary.json "run_batch_summary_killed_$stamp.json" -Force -ErrorAction SilentlyContinue

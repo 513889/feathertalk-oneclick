@@ -310,6 +310,7 @@ def run_lipsync_job(
             local_ckpt=local_ckpt,
             local_out_c_mp4=out_c,
             log_cb=log_cb,
+            teacher_id=teacher_id,
         )
     else:
         log_cb("步驟 3/4：送往 AutoDL 執行 FeatherTalk 推論（完成後自動關機）...")
