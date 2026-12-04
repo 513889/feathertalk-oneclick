@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import json
+import random
 import re
 import subprocess
 import sys
+import time
 import urllib.request
 import wave
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import cv2
 import numpy as np
@@ -23,6 +25,7 @@ from rules import (
     INTRO_SKIP_SEC,
     MIN_SPEAKER_RUN_SEC,
     OUTRO_SKIP_SEC,
+    SYNC_AUTO_RESYNC_MAX_LAG_FRAMES,
     SYNC_MAX_ABS_LAG_FRAMES,
     SYNC_MIN_CORR,
     TARGET_AUDIO_SR,
@@ -30,6 +33,28 @@ from rules import (
     TARGET_HEIGHT,
     TARGET_WIDTH,
 )
+
+
+def retry_call(
+    fn: Callable[[], Any],
+    *,
+    retries: int = 5,
+    base_sleep: float = 2.0,
+    label: str = "操作",
+) -> Any:
+    """網路／暫態錯誤自動重試（指數退避）。"""
+    last: Exception | None = None
+    for i in range(retries):
+        try:
+            return fn()
+        except Exception as e:
+            last = e
+            if i >= retries - 1:
+                break
+            sleep_s = base_sleep * (2 ** i) + random.uniform(0, 0.5)
+            time.sleep(sleep_s)
+    assert last is not None
+    raise RuntimeError(f"{label} 重試 {retries} 次仍失敗：{last}") from last
 
 
 def run_cmd(cmd: list[str], timeout: int = 1800) -> subprocess.CompletedProcess:
@@ -82,51 +107,61 @@ def resolve_video_url(page_url: str) -> str:
     u = page_url.strip()
     if any(k in u.lower() for k in ("youtube.com/watch", "youtu.be/")):
         return u
-    req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
-    html = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", errors="replace")
-    for pat in (
-        r"youtube\.com/embed/([A-Za-z0-9_-]{6,})",
-        r"youtu\.be/([A-Za-z0-9_-]{6,})",
-        r"youtube\.com/watch\?v=([A-Za-z0-9_-]{6,})",
-    ):
-        m = re.search(pat, html, flags=re.I)
-        if m:
-            return f"https://www.youtube.com/watch?v={m.group(1)}"
-    m_mp4 = re.search(r"https?://[^\"'\s<>]+?\.mp4[^\"'\s<>]*", html, flags=re.I)
-    if m_mp4:
-        return m_mp4.group(0)
-    raise ValueError(f"無法從網頁解析影片來源：{page_url}")
+
+    def _once() -> str:
+        req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+        html = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", errors="replace")
+        for pat in (
+            r"youtube\.com/embed/([A-Za-z0-9_-]{6,})",
+            r"youtu\.be/([A-Za-z0-9_-]{6,})",
+            r"youtube\.com/watch\?v=([A-Za-z0-9_-]{6,})",
+        ):
+            m = re.search(pat, html, flags=re.I)
+            if m:
+                return f"https://www.youtube.com/watch?v={m.group(1)}"
+        m_mp4 = re.search(r"https?://[^\"'\s<>]+?\.mp4[^\"'\s<>]*", html, flags=re.I)
+        if m_mp4:
+            return m_mp4.group(0)
+        raise ValueError(f"無法從網頁解析影片來源：{page_url}")
+
+    return retry_call(_once, retries=5, base_sleep=2.0, label=f"解析網頁 {page_url}")
 
 
 def download_video_1080p(page_url: str, out_mp4: Path) -> dict[str, Any]:
-    """下載最高 1080p 影片並合併成 mp4（每次下載前清除舊檔，避免換集時重複讀到舊片）。"""
-    video_url = resolve_video_url(page_url)
-    out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    for old in out_mp4.parent.glob(f"{out_mp4.stem}.*"):
-        try:
-            old.unlink()
-        except OSError:
-            pass
-    tmpl = str(out_mp4.with_suffix(".%(ext)s"))
-    run_cmd(
-        [
-            sys.executable,
-            "-m",
-            "yt_dlp",
-            "--force-overwrites",
-            "--no-continue",
-            "-f",
-            "bv*[height<=1080]+ba/b[height<=1080]/best",
-            "--merge-output-format",
-            "mp4",
-            "-o",
-            tmpl,
-            video_url,
-        ],
-        timeout=1800,
-    )
-    info = ffprobe_info(out_mp4)
-    return {"video_url": video_url, "path": str(out_mp4), **info}
+    """下載最高 1080p 影片並合併成 mp4（每次下載前清除舊檔；網路失敗自動重試）。"""
+
+    def _once() -> dict[str, Any]:
+        video_url = resolve_video_url(page_url)
+        out_mp4.parent.mkdir(parents=True, exist_ok=True)
+        for old in out_mp4.parent.glob(f"{out_mp4.stem}.*"):
+            try:
+                old.unlink()
+            except OSError:
+                pass
+        tmpl = str(out_mp4.with_suffix(".%(ext)s"))
+        run_cmd(
+            [
+                sys.executable,
+                "-m",
+                "yt_dlp",
+                "--force-overwrites",
+                "--no-continue",
+                "-f",
+                "bv*[height<=1080]+ba/b[height<=1080]/best",
+                "--merge-output-format",
+                "mp4",
+                "-o",
+                tmpl,
+                video_url,
+            ],
+            timeout=1800,
+        )
+        if not out_mp4.exists():
+            raise FileNotFoundError(f"下載後找不到輸出檔：{out_mp4}")
+        info = ffprobe_info(out_mp4)
+        return {"video_url": video_url, "path": str(out_mp4), **info}
+
+    return retry_call(_once, retries=5, base_sleep=3.0, label=f"下載影片 {page_url}")
 
 
 def normalize_video_1080p25(
@@ -545,7 +580,77 @@ def check_sync_gate(mp4_path: Path, wav_path: Path | None = None) -> dict[str, A
         "face_detect_rate": round(det_rate, 4),
         "threshold_corr": SYNC_MIN_CORR,
         "threshold_max_lag": SYNC_MAX_ABS_LAG_FRAMES,
+        "auto_resync_applied": False,
     }
+
+
+def resync_av_by_lag(mp4_path: Path, lag_frames: int, out_mp4: Path | None = None) -> Path:
+    """依同步閘門測得的 lag 校正音畫：lag<0 表示聲音超前，延遲音訊；lag>0 表示嘴型超前，提前音訊。"""
+    if lag_frames == 0:
+        return mp4_path
+    out = out_mp4 or mp4_path.with_name(mp4_path.stem + "_resync.mp4")
+    # mouth[t] ~ audio[t - lag] when lag from _best_lag_corr is L;
+    # L=-8 → mouth[t]~audio[t+8] → audio leads → delay audio by 8 frames.
+    delay_ms = int(round((-lag_frames) * (1000.0 / TARGET_FPS)))
+    if delay_ms >= 0:
+        af = f"adelay={delay_ms}|{delay_ms}"
+    else:
+        af = f"atrim=start={abs(delay_ms)/1000.0},asetpts=PTS-STARTPTS"
+    run_cmd(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-i", str(mp4_path),
+            "-filter_complex", f"[0:a]{af}[a]",
+            "-map", "0:v", "-map", "[a]",
+            "-c:v", "copy",
+            "-c:a", "aac", "-ar", "44100", "-ac", "1", "-b:a", "128k",
+            "-shortest",
+            str(out),
+        ],
+        timeout=900,
+    )
+    return out
+
+
+def check_sync_gate_with_auto_resync(
+    mp4_path: Path,
+    companion_mp4s: list[Path] | None = None,
+) -> tuple[dict[str, Any], Path]:
+    """
+    同步閘門＋自動音畫校正：
+    - 若相關達標但延遲偏大（|lag|<=SYNC_AUTO_RESYNC_MAX_LAG_FRAMES），自動校正音訊後覆寫原檔並複驗。
+    - companion_mp4s（如 A_carrier）會套用相同延遲校正。
+    回傳 (gate_result, 最終使用的 mp4 路徑)。
+    """
+    gate = check_sync_gate(mp4_path)
+    if gate["passed"]:
+        return gate, mp4_path
+
+    corr = float(gate["best_corr"])
+    lag = int(gate["best_lag_frames"])
+    det = float(gate["face_detect_rate"])
+    if corr < SYNC_MIN_CORR or det < 0.95 or abs(lag) > SYNC_AUTO_RESYNC_MAX_LAG_FRAMES or lag == 0:
+        return gate, mp4_path
+
+    tmp = mp4_path.with_name(mp4_path.stem + "_resync_tmp.mp4")
+    resync_av_by_lag(mp4_path, lag, tmp)
+    gate2 = check_sync_gate(tmp)
+    if gate2["passed"]:
+        tmp.replace(mp4_path)
+        for other in companion_mp4s or []:
+            if other.exists() and other.resolve() != mp4_path.resolve():
+                tmp2 = other.with_name(other.stem + "_resync_tmp.mp4")
+                resync_av_by_lag(other, lag, tmp2)
+                tmp2.replace(other)
+        gate2["auto_resync_applied"] = True
+        gate2["pre_resync_lag_frames"] = lag
+        gate2["pre_resync_corr"] = corr
+        return gate2, mp4_path
+
+    tmp.unlink(missing_ok=True)
+    gate["auto_resync_attempted"] = True
+    gate["post_resync"] = gate2
+    return gate, mp4_path
 
 
 def evaluate_output_and_write_report(

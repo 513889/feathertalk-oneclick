@@ -29,6 +29,8 @@ MIN_SPEAKER_RUN_SEC = 5
 # 4. 同步閘門規則（嘴型開合 vs 聲音能量）
 SYNC_MIN_CORR = 0.15
 SYNC_MAX_ABS_LAG_FRAMES = 5
+# 若相關達標但延遲偏大（常見於部分老師片源），允許自動校正音畫後再驗一次
+SYNC_AUTO_RESYNC_MAX_LAG_FRAMES = 25
 
 # 5. FeatherTalk 訓練參數（v4 驗證達標參數）
 FT_EPOCHS = 200

@@ -24,17 +24,35 @@ DEFAULT_FT_DIR = Path(os.environ.get("FEATHERTALK_DIR", r"D:\AI_Experiments\Feat
 
 
 def _run(cmd: list[str], cwd: Path, log_cb: Callable[[str], None], timeout: int = 21600) -> None:
-    r = subprocess.run(
+    """串流 stdout/stderr 到 log，避免長時間訓練黑箱、也避免緩衝區塞滿。"""
+    proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=timeout,
+        bufsize=1,
     )
-    if r.returncode != 0:
-        raise RuntimeError(f"本機 GPU 指令失敗 ({' '.join(cmd[:3])})：{(r.stderr or r.stdout)[-1000:]}")
+    assert proc.stdout is not None
+    lines: list[str] = []
+    try:
+        for line in proc.stdout:
+            s = line.rstrip()
+            if not s:
+                continue
+            lines.append(s)
+            # 訓練進度與關鍵訊息即時寫入
+            if any(k in s for k in ("Epoch", "epoch", "loss", "Loss", "Error", "error", "Traceback", "saved", "Saving")):
+                log_cb(s[-300:])
+        rc = proc.wait(timeout=timeout)
+    except Exception:
+        proc.kill()
+        raise
+    if rc != 0:
+        tail = "\n".join(lines[-40:])
+        raise RuntimeError(f"本機 GPU 指令失敗 ({' '.join(cmd[:3])})：{tail[-1000:]}")
 
 
 def train_teacher_local(

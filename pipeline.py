@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import re
 import shutil
 import time
@@ -13,6 +14,26 @@ from typing import Any, Callable
 from autodl_runner import infer_on_autodl, train_teacher_on_autodl
 from enlighten_crawler import get_teacher_episodes
 from local_gpu_runner import DEFAULT_FT_DIR, infer_local, train_teacher_local
+from media_utils import (
+    build_a_train_and_carrier,
+    build_pingpong_carrier,
+    check_sync_gate,
+    check_sync_gate_with_auto_resync,
+    detect_speaker_segments,
+    download_video_1080p,
+    evaluate_output_and_write_report,
+    extract_wav_16k,
+    ffprobe_info,
+    normalize_video_1080p25,
+    run_cmd,
+)
+from rules import A_TRAIN_MIN_SEC, A_TRAIN_RECOMMENDED_SEC
+
+APP_ROOT = Path(__file__).resolve().parent
+TEACHERS_DIR = APP_ROOT / "teachers"
+JOBS_DIR = APP_ROOT / "jobs"
+TEACHERS_DIR.mkdir(parents=True, exist_ok=True)
+JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _use_local_gpu() -> bool:
@@ -26,25 +47,6 @@ def _use_local_gpu() -> bool:
             "若要改用 AutoDL，請設定 FT_BACKEND=autodl 與 AUTODL_RELAY_DIR。"
         )
     return True
-from media_utils import (
-    build_a_train_and_carrier,
-    build_pingpong_carrier,
-    detect_speaker_segments,
-    run_cmd,
-    check_sync_gate,
-    download_video_1080p,
-    evaluate_output_and_write_report,
-    extract_wav_16k,
-    ffprobe_info,
-    normalize_video_1080p25,
-)
-from rules import A_TRAIN_MIN_SEC, A_TRAIN_RECOMMENDED_SEC
-
-APP_ROOT = Path(__file__).resolve().parent
-TEACHERS_DIR = APP_ROOT / "teachers"
-JOBS_DIR = APP_ROOT / "jobs"
-TEACHERS_DIR.mkdir(parents=True, exist_ok=True)
-JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
 
 def _slugify(name: str) -> str:
@@ -120,7 +122,7 @@ def create_teacher_from_source(
     target_train_sec: float = A_TRAIN_RECOMMENDED_SEC,
     auto_train: bool = True,
     auto_fallback_enlighten: bool = True,
-    max_candidate_attempts: int = 15,
+    max_candidate_attempts: int = 40,
 ) -> dict[str, Any]:
     """
     建立新老師數據庫（具全自動換集備援機制）：
@@ -157,7 +159,10 @@ def create_teacher_from_source(
     source_meta: dict[str, Any] = {}
     if urls:
         last_err = None
-        try_urls = urls[:max_candidate_attempts]
+        # 新舊系列混抽，避免只卡在最新幾集（延遲偏大常見）
+        shuffled = list(urls)
+        random.shuffle(shuffled)
+        try_urls = shuffled[:max_candidate_attempts]
         for idx, u in enumerate(try_urls, 1):
             try:
                 log_cb(f"步驟 1/4（候選 {idx}/{len(try_urls)}）：解析網頁鏈接並下載 1080p 來源影片：{u}")
@@ -166,11 +171,18 @@ def create_teacher_from_source(
                 log_cb("步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），切出 A_train 與單一連續段 A_carrier（1080p 25格）...")
                 prep = build_a_train_and_carrier(raw_mp4, tdir, target_train_sec=target_train_sec)
                 a_train_mp4 = Path(prep["A_train"]["path"])
-                log_cb("步驟 3/4：執行同步閘門檢查（確認嘴型開合與聲音對齊）...")
-                gate = check_sync_gate(a_train_mp4)
+                a_carrier_mp4 = Path(prep["A_carrier"]["path"])
+                log_cb("步驟 3/4：執行同步閘門檢查（相關達標但延遲偏大時自動校正音畫）...")
+                gate, _ = check_sync_gate_with_auto_resync(a_train_mp4, companion_mp4s=[a_carrier_mp4])
                 if gate["passed"]:
                     source_meta = {"type": "url", "page_url": u, **dl_info}
-                    log_cb(f"同步閘門通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）！")
+                    if gate.get("auto_resync_applied"):
+                        log_cb(
+                            f"同步閘門通過（自動校正延遲 {gate.get('pre_resync_lag_frames')}→{gate['best_lag_frames']} 格，"
+                            f"相關={gate['best_corr']}）！"
+                        )
+                    else:
+                        log_cb(f"同步閘門通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）！")
                     break
                 last_err = f"候選 {u} 同步未過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）"
                 log_cb(f"{last_err}，自動切換同老師下一集重試...")
@@ -194,8 +206,9 @@ def create_teacher_from_source(
         log_cb("步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），切出 A_train 與單一連續段 A_carrier（1080p 25格）...")
         prep = build_a_train_and_carrier(uploaded_a_path, tdir, target_train_sec=target_train_sec)
         a_train_mp4 = Path(prep["A_train"]["path"])
-        log_cb("步驟 3/4：執行同步閘門檢查（確認嘴型開合與聲音對齊）...")
-        gate = check_sync_gate(a_train_mp4)
+        a_carrier_mp4 = Path(prep["A_carrier"]["path"])
+        log_cb("步驟 3/4：執行同步閘門檢查（相關達標但延遲偏大時自動校正音畫）...")
+        gate, _ = check_sync_gate_with_auto_resync(a_train_mp4, companion_mp4s=[a_carrier_mp4])
         if not gate["passed"]:
             raise ValueError(
                 f"同步閘門未通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格，人臉率={gate['face_detect_rate']}）。"
