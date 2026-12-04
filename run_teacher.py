@@ -33,7 +33,10 @@ def main() -> None:
     with log_path.open("w", encoding="utf-8", buffering=1) as logf:
         def log(m: str) -> None:
             s = f"[{time.strftime('%H:%M:%S')}] {m}"
-            print(s, flush=True)
+            try:
+                print(s, flush=True)
+            except UnicodeEncodeError:
+                print(s.encode(sys.stdout.encoding or "utf-8", "replace").decode(sys.stdout.encoding or "utf-8", "replace"), flush=True)
             logf.write(s + "\n")
 
         log(f"=== 一條龍批次開始：{names}（A目標 {target_sec:.0f}s，B {b_sec:.0f}s，全自動） ===")

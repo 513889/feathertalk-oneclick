@@ -31,8 +31,8 @@ if (Test-Path run_batch_summary.json) {
 $py = "C:\pinokio\api\latentsync15-numeric-5060-test\env\Scripts\python.exe"
 $marker = "======= RESTART $(Get-Date -Format o) HEAD=$head ======="
 Set-Content -Path run_batch.log -Value $marker -Encoding utf8
-# 用 cmd start 避開 Start-Process 環境變數重複鍵問題；run_teacher 會自己寫 run_batch.log
-$inner = "cd /d D:\AI_Experiments\feathertalk_oneclick && `"$py`" -u run_teacher.py 正墩老師,正光老師,正德老師 180 60 1>>run_batch_stdout.log 2>>run_batch_stderr.log"
+# 用 cmd start 避開 Start-Process 環境變數重複鍵問題；強制 UTF-8 IO 避免 cp950 炸日誌
+$inner = "cd /d D:\AI_Experiments\feathertalk_oneclick && set PYTHONIOENCODING=utf-8 && chcp 65001 >nul && `"$py`" -u run_teacher.py 正墩老師,正光老師,正德老師 180 60 1>>run_batch_stdout.log 2>>run_batch_stderr.log"
 cmd.exe /c "start `"FT_BATCH`" /min cmd.exe /c `"$inner`""
 Start-Sleep 10
 Write-Host "===PROCS==="

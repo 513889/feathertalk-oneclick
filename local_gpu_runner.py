@@ -104,7 +104,7 @@ def train_teacher_local(
             ok, _ = cap.read()
             nframes = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
             cap.release()
-            log_cb(f"本機 GPU：OpenCV 開檔 ok={ok} frames≈{nframes} path={train_mp4}")
+            log_cb(f"本機 GPU：OpenCV 開檔 ok={ok} frames~{nframes} path={train_mp4}")
             if not ok:
                 raise RuntimeError("OpenCV 無法讀取 train.mp4（即使已放在 ASCII 路徑）")
         except ImportError:
