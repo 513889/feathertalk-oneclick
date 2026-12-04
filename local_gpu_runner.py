@@ -71,9 +71,20 @@ def train_teacher_local(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
     train_mp4 = train_dir / "train.mp4"
-    shutil.copy2(a_train_mp4, train_mp4)
+    img_dir = train_dir / "full_body_img"
+    n_imgs = len(list(img_dir.glob("*.jpg"))) if img_dir.exists() else 0
+    need_process = (not (train_dir / "aud_hu.npy").exists()) or n_imgs < 100
 
-    if not (train_dir / "aud_hu.npy").exists():
+    if need_process:
+        # 清掉殘留半成品，避免 aud_hu.npy 存在但影格為 0 時被誤判跳過
+        for name in ("full_body_img", "landmarks", "aud.wav", "aud_hu.npy", "train.mp4"):
+            p = train_dir / name
+            if p.is_dir():
+                shutil.rmtree(p, ignore_errors=True)
+            elif p.exists():
+                p.unlink(missing_ok=True)
+        train_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(a_train_mp4, train_mp4)
         log_cb("本機 GPU：執行訓練素材前處理（抽影格、人臉關鍵點、語音特徵）...")
         _run(
             [py, "data_utils/process.py", str(train_mp4), "--feather_hubert_checkpoint", str(ft_dir / "feather_hubert.pth")],
@@ -81,6 +92,12 @@ def train_teacher_local(
             log_cb=log_cb,
             timeout=3600,
         )
+        n_imgs = len(list((train_dir / "full_body_img").glob("*.jpg"))) if (train_dir / "full_body_img").exists() else 0
+        if n_imgs < 100:
+            raise RuntimeError(f"前處理後影格數異常（{n_imgs}），無法訓練。請更換來源影片重試。")
+        log_cb(f"本機 GPU：前處理完成，共 {n_imgs} 影格。")
+    else:
+        log_cb(f"本機 GPU：沿用既有前處理結果（{n_imgs} 影格）。")
 
     if not local_ckpt_dst.exists():
         log_cb(f"本機 GPU：開始 FeatherTalk 訓練（{FT_EPOCHS} 輪，batch={FT_BATCH_SIZE}，mouth_w={FT_MOUTH_WEIGHT}）...")
