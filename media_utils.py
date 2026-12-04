@@ -207,7 +207,10 @@ def detect_speaker_segments(src_mp4: Path) -> list[tuple[int, int]]:
         if not ok:
             break
         gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
-        faces = haar.detectMultiScale(gray, 1.1, 4, minSize=(60, 60))
+        h, w = gray.shape[:2]
+        if w > 640:
+            gray = cv2.resize(gray, (640, int(round(h * 640 / w))), interpolation=cv2.INTER_AREA)
+        faces = haar.detectMultiScale(gray, 1.1, 4, minSize=(35, 35))
         flags.append(1 if len(faces) > 0 else 0)
     cap.release()
 

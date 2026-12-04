@@ -29,6 +29,7 @@ def _use_local_gpu() -> bool:
 from media_utils import (
     build_a_train_and_carrier,
     build_pingpong_carrier,
+    run_cmd,
     check_sync_gate,
     download_video_1080p,
     evaluate_output_and_write_report,
@@ -332,3 +333,72 @@ def run_lipsync_job(
         "metrics": metrics,
         "report_text": report_txt.read_text(encoding="utf-8"),
     }
+
+
+def run_full_auto(
+    name: str,
+    log_cb: Callable[[str], None],
+    target_train_sec: float = A_TRAIN_RECOMMENDED_SEC,
+    b_max_sec: float = 60.0,
+    b_max_candidates: int = 8,
+) -> dict[str, Any]:
+    """
+    全自動一條龍：
+    1) 依老師名稱從 Enlighten 目錄自動取樣 A（同步閘門未過自動換集）→ 建庫 → 訓練
+    2) 自動從同一老師的「其他集」挑選 B（不與 A 同集），取前 b_max_sec 秒作為驅動音訊
+    3) 自動推論產出 1080p 25格成片 C，並輸出 report.txt / metrics.json
+    全程無需人工介入。
+    """
+    prof = create_teacher_from_source(
+        name=name,
+        log_cb=log_cb,
+        target_train_sec=target_train_sec,
+        auto_train=True,
+        auto_fallback_enlighten=True,
+    )
+    tid = prof["id"]
+    a_url = (prof.get("source") or {}).get("page_url", "")
+    a_norm = a_url.rstrip("/")
+
+    b_pool = [ep["url"] for ep in get_teacher_episodes(name, auto_crawl=False) if ep["url"].rstrip("/") != a_norm]
+    if not b_pool:
+        raise ValueError(f"老師「{name}」目錄中沒有其他集可作為 B（不可與 A 同集）。")
+
+    job_id = f"auto_{tid}_{time.strftime('%Y%m%d_%H%M%S')}"
+    jdir = JOBS_DIR / job_id
+    jdir.mkdir(parents=True, exist_ok=True)
+    log_cb(f"步驟 5/5：自動挑選 B（同老師其他集，不與 A 同集；共 {len(b_pool)} 個候選，最多嘗試 {b_max_candidates} 集）...")
+
+    b_clip = None
+    b_url_used = None
+    last_err = None
+    for idx, u in enumerate(b_pool[:b_max_candidates], 1):
+        try:
+            log_cb(f"B 候選 {idx}/{min(len(b_pool), b_max_candidates)}：下載 {u}")
+            raw_b = jdir / "B_source_raw.mp4"
+            download_video_1080p(u, raw_b)
+            b_clip = jdir / "B_clip.mp4"
+            run_cmd(
+                ["ffmpeg", "-v", "error", "-y", "-i", str(raw_b), "-t", str(b_max_sec), "-c", "copy", str(b_clip)],
+                timeout=900,
+            )
+            b_url_used = u
+            break
+        except Exception as e:
+            last_err = f"B 候選 {u} 失敗：{e}"
+            log_cb(f"{last_err}，自動換下一集重試...")
+            b_clip = None
+    if b_clip is None:
+        raise ValueError(f"所有 B 候選皆失敗。最後錯誤：{last_err}")
+
+    log_cb(f"B 來源確定：{b_url_used}（取前 {b_max_sec:.0f} 秒），開始推論...")
+    result = run_lipsync_job(
+        teacher_id=tid,
+        b_input_path=b_clip,
+        job_id=job_id,
+        log_cb=log_cb,
+        b_ref_video_path=b_clip,
+    )
+    log_cb(f"一條龍完成：老師={name}，A={a_url}，B={b_url_used}，成片={result['output_video']}")
+    return {"teacher": prof, "a_url": a_url, "b_url": b_url_used, "job": result}
+

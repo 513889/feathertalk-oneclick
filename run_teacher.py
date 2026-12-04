@@ -1,20 +1,24 @@
 # -*- coding: utf-8 -*-
-"""通用老師建庫＋訓練啟動器：傳入老師名稱，自動從 Enlighten 目錄取樣並於同步未過時自動換集。"""
+"""一條龍全自動啟動器：傳入老師名稱即可完成 取樣→閘門→建庫→訓練→自動挑 B→推論→報告，全程無人工介入。
+
+用法：python run_teacher.py <老師名稱> [A目標秒數=180] [B秒數=60]
+"""
 from __future__ import annotations
 
 import sys
 import time
 from pathlib import Path
 
-from pipeline import create_teacher_from_source
+from pipeline import run_full_auto
 
 
 def main() -> None:
     if len(sys.argv) < 2:
-        print("用法：python run_teacher.py <老師名稱> [目標秒數=180]")
+        print("用法：python run_teacher.py <老師名稱> [A目標秒數=180] [B秒數=60]")
         sys.exit(1)
     name = sys.argv[1].strip()
     target_sec = float(sys.argv[2]) if len(sys.argv) >= 3 else 180.0
+    b_sec = float(sys.argv[3]) if len(sys.argv) >= 4 else 60.0
     log_path = Path(__file__).resolve().parent / f"run_{name}.log"
 
     with log_path.open("w", encoding="utf-8", buffering=1) as logf:
@@ -23,15 +27,10 @@ def main() -> None:
             print(s, flush=True)
             logf.write(s + "\n")
 
-        log(f"=== 開始自動建庫與訓練：{name}（目標 {target_sec:.0f}s，啟用 Enlighten 全集自動換集） ===")
-        prof = create_teacher_from_source(
-            name=name,
-            log_cb=log,
-            target_train_sec=target_sec,
-            auto_train=True,
-            auto_fallback_enlighten=True,
-        )
-        log(f"=== 完成！id={prof['id']}, status={prof['status']}, source={prof.get('source', {}).get('page_url')} ===")
+        log(f"=== 一條龍開始：{name}（A目標 {target_sec:.0f}s，B {b_sec:.0f}s，全自動） ===")
+        out = run_full_auto(name=name, log_cb=log, target_train_sec=target_sec, b_max_sec=b_sec)
+        job = out["job"]
+        log(f"=== 完成！A來源={out['a_url']} ｜ B來源={out['b_url']} ｜ 成片={job['output_video']} ｜ 報告={job['report_txt']} ===")
 
 
 if __name__ == "__main__":
