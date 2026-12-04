@@ -27,8 +27,8 @@ OUTRO_SKIP_SEC = 6
 MIN_SPEAKER_RUN_SEC = 5
 
 # 4. 同步閘門規則（嘴型開合 vs 聲音能量）
-SYNC_MIN_CORR = 0.20
-SYNC_MAX_ABS_LAG_FRAMES = 6
+SYNC_MIN_CORR = 0.15
+SYNC_MAX_ABS_LAG_FRAMES = 5
 
 # 5. FeatherTalk 訓練參數（v4 驗證達標參數）
 FT_EPOCHS = 200
