@@ -59,14 +59,24 @@
       <button id="btnInfer" onclick="startInfer()">開始對嘴推論生成 C（1080p 25格）</button>
     </div>
 
-    <!-- 右欄：建立新老師數據庫（網頁鏈接或上傳 A） -->
+    <!-- 右欄：建立新老師數據庫（Enlighten 目錄 / 網頁鏈接 / 上傳 A） -->
     <div class="card">
-      <h2>2. 建立新老師數據庫（網頁鏈接或上傳 A）</h2>
+      <h2>2. 建立新老師數據庫（Enlighten 目錄自動取樣／網址／上傳 A）</h2>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+        <button id="btnCrawl" style="margin-top:0;width:auto;padding:8px 14px;background:#334155;" onclick="crawlEnlighten()">爬取／更新 Enlighten 老師清單</button>
+        <span id="catalogInfo" style="font-size:12px;color:#94a3b8;">載入目錄中...</span>
+      </div>
+
+      <label>從 Enlighten 目錄選取老師（選取後即內含該老師全集連結，失敗自動換集）</label>
+      <select id="enlightenSelect" onchange="onSelectEnlightenTeacher()">
+        <option value="">-- 請選擇 Enlighten 老師（或下方手動輸入） --</option>
+      </select>
+
       <label>老師名稱</label>
       <input type="text" id="tName" placeholder="例如：正明老師" />
 
-      <label>網頁鏈接（支援 enlighten 官網或 YouTube，自動扣音樂與字卡）</label>
-      <input type="text" id="tUrl" placeholder="https://video.enlighten.org.tw/zh-tw/..." />
+      <label>選填：指定網頁鏈接（留空則自動從目錄抽取；若此集不同步會自動換同老師下一集）</label>
+      <input type="text" id="tUrl" placeholder="留空即自動抽取，或貼上 https://video.enlighten.org.tw/zh-tw/..." />
 
       <label>或直接上傳 A 影片（最低 120 秒，建議 180–300 秒）</label>
       <input type="file" id="tFile" accept="video/*" />
@@ -104,6 +114,44 @@ async function init() {
     `訓練：${r.epochs}輪 / mouth_w=${r.mouth_weight}`
   ].map(s => `<span class="pill">${s}</span>`).join('');
   await refreshTeachers();
+  await refreshEnlightenCatalog();
+}
+
+async function refreshEnlightenCatalog() {
+  const c = await fetch('/api/enlighten/catalog').then(x => x.json());
+  const info = document.getElementById('catalogInfo');
+  const sel = document.getElementById('enlightenSelect');
+  const list = c.teachers || [];
+  if (list.length === 0) {
+    info.textContent = '尚未建立目錄，請點擊左側按鈕爬取。';
+    sel.innerHTML = '<option value="">-- 尚未爬取目錄 --</option>';
+    return;
+  }
+  info.textContent = `已收錄 ${c.teacher_count} 位老師、${c.episode_count} 集（更新：${c.updated_at}）`;
+  sel.innerHTML = '<option value="">-- 請選擇 Enlighten 老師（自動載入全集備援） --</option>' +
+    list.map(t => `<option value="${t.name}">${t.name}（共 ${t.episode_count} 集｜最新 ${t.latest_series}）</option>`).join('');
+}
+
+async function crawlEnlighten() {
+  const btn = document.getElementById('btnCrawl');
+  const info = document.getElementById('catalogInfo');
+  btn.disabled = true;
+  info.textContent = '正在爬取 Enlighten 全站老師與集數（約 5–10 秒）...';
+  try {
+    await fetch('/api/enlighten/crawl', { method: 'POST' }).then(x => x.json());
+    await refreshEnlightenCatalog();
+  } catch (e) {
+    info.textContent = '爬取失敗：' + e;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function onSelectEnlightenTeacher() {
+  const val = document.getElementById('enlightenSelect').value;
+  if (val) {
+    document.getElementById('tName').value = val;
+  }
 }
 
 async function refreshTeachers() {

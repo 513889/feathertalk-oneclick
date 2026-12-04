@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from autodl_runner import infer_on_autodl, train_teacher_on_autodl
+from enlighten_crawler import get_teacher_episodes
 from local_gpu_runner import DEFAULT_FT_DIR, infer_local, train_teacher_local
 
 
@@ -116,13 +117,16 @@ def create_teacher_from_source(
     uploaded_a_path: Path | None = None,
     target_train_sec: float = A_TRAIN_RECOMMENDED_SEC,
     auto_train: bool = True,
+    auto_fallback_enlighten: bool = True,
+    max_candidate_attempts: int = 15,
 ) -> dict[str, Any]:
     """
-    建立新老師數據庫（具自動備援機制）：
-    - 支援「多組網頁鏈接（任一集同步未過自動換下一集）」或「本地上傳 A 影片」
+    建立新老師數據庫（具全自動換集備援機制）：
+    - 支援「直接選取 Enlighten 老師名稱」、「單一或多組網頁鏈接」或「本地上傳 A 影片」
+    - 若指定集數同步閘門未過，會自動從 Enlighten 目錄搜尋同一位老師的其他集數接續嘗試，直到成功
     - 自動扣除前後音樂與字卡、切出達標長度 A_train（>= 120s）與單一完整連續段 A_carrier
     - 自動執行同步閘門檢查
-    - 自動在 AutoDL 背景訓練 FeatherTalk 模型並拉回權重（永不超時、跑完自動關機）
+    - 自動在本機 GPU（預設）或 AutoDL 背景訓練 FeatherTalk 模型
     """
     tid = _slugify(name)
     tdir = TEACHERS_DIR / tid
@@ -132,14 +136,29 @@ def create_teacher_from_source(
     if page_url and page_url.strip() and page_url.strip() not in urls:
         urls.insert(0, page_url.strip())
 
+    catalog_eps: list[dict[str, str]] = []
+    if uploaded_a_path is None and auto_fallback_enlighten:
+        catalog_eps = get_teacher_episodes(name, auto_crawl=True, log_cb=log_cb)
+        if catalog_eps:
+            added = 0
+            for ep in catalog_eps:
+                u = ep["url"]
+                if u not in urls:
+                    urls.append(u)
+                    added += 1
+            log_cb(
+                f"Enlighten 老師目錄已載入「{name}」共 {len(catalog_eps)} 集（自動備援池新增 {added} 集，失敗將自動換集重試）。"
+            )
+
     prep = None
     gate = None
     source_meta: dict[str, Any] = {}
     if urls:
         last_err = None
-        for idx, u in enumerate(urls, 1):
+        try_urls = urls[:max_candidate_attempts]
+        for idx, u in enumerate(try_urls, 1):
             try:
-                log_cb(f"步驟 1/4（候選 {idx}/{len(urls)}）：解析網頁鏈接並下載 1080p 來源影片：{u}")
+                log_cb(f"步驟 1/4（候選 {idx}/{len(try_urls)}）：解析網頁鏈接並下載 1080p 來源影片：{u}")
                 raw_mp4 = tdir / "source_raw.mp4"
                 dl_info = download_video_1080p(u, raw_mp4)
                 log_cb("步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），切出 A_train 與單一連續段 A_carrier（1080p 25格）...")
@@ -152,14 +171,16 @@ def create_teacher_from_source(
                     log_cb(f"同步閘門通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）！")
                     break
                 last_err = f"候選 {u} 同步未過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）"
-                log_cb(f"{last_err}，自動切換下一集重試...")
+                log_cb(f"{last_err}，自動切換同老師下一集重試...")
                 prep, gate = None, None
             except Exception as e:
                 last_err = f"候選 {u} 處理失敗：{e}"
-                log_cb(f"{last_err}，自動切換下一集重試...")
+                log_cb(f"{last_err}，自動切換同老師下一集重試...")
                 prep, gate = None, None
         if prep is None or gate is None:
-            raise ValueError(f"所有候選網址皆未通過同步閘門或長度檢查。最後錯誤：{last_err}")
+            raise ValueError(
+                f"已連續嘗試 {len(try_urls)} 集候選影片皆未通過同步閘門或長度檢查。最後錯誤：{last_err}"
+            )
     elif uploaded_a_path and uploaded_a_path.exists():
         log_cb("步驟 1/4：檢查上傳的 A 影片...")
         info = ffprobe_info(uploaded_a_path)
@@ -195,6 +216,8 @@ def create_teacher_from_source(
         "local_ckpt_path": str(tdir / "ckpt" / "last.pth"),
         "remote_ckpt_path": f"/root/autodl-tmp/feathertalk_oneclick/teachers/{tid}/ckpt/last.pth",
         "sync_gate": gate,
+        "catalog_episode_count": len(catalog_eps),
+        "episode_urls": [ep["url"] for ep in catalog_eps],
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
     save_teacher(tid, profile)

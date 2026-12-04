@@ -15,6 +15,11 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 
+from enlighten_crawler import (
+    crawl_enlighten_catalog,
+    get_teacher_episodes,
+    load_enlighten_catalog,
+)
 from pipeline import (
     APP_ROOT,
     JOBS_DIR,
@@ -82,6 +87,45 @@ def get_rules() -> dict[str, Any]:
     }
 
 
+@app.get("/api/enlighten/catalog")
+def api_enlighten_catalog() -> dict[str, Any]:
+    cat = load_enlighten_catalog()
+    teachers_summary = [
+        {
+            "name": tname,
+            "episode_count": len(eps),
+            "latest_series": eps[0]["series"] if eps else "",
+            "sample_url": eps[0]["url"] if eps else "",
+        }
+        for tname, eps in cat.get("teachers", {}).items()
+    ]
+    return {
+        "updated_at": cat.get("updated_at"),
+        "series_count": cat.get("series_count", 0),
+        "teacher_count": cat.get("teacher_count", 0),
+        "episode_count": cat.get("episode_count", 0),
+        "teachers": teachers_summary,
+    }
+
+
+@app.post("/api/enlighten/crawl")
+def api_enlighten_crawl() -> dict[str, Any]:
+    cat = crawl_enlighten_catalog()
+    return {
+        "status": "DONE",
+        "updated_at": cat.get("updated_at"),
+        "series_count": cat.get("series_count", 0),
+        "teacher_count": cat.get("teacher_count", 0),
+        "episode_count": cat.get("episode_count", 0),
+    }
+
+
+@app.get("/api/enlighten/teachers/{teacher_name}/episodes")
+def api_enlighten_teacher_episodes(teacher_name: str) -> dict[str, Any]:
+    eps = get_teacher_episodes(teacher_name, auto_crawl=False)
+    return {"teacher": teacher_name, "episode_count": len(eps), "episodes": eps}
+
+
 @app.get("/api/teachers")
 def api_list_teachers() -> dict[str, Any]:
     return {"teachers": list_teachers()}
@@ -95,9 +139,9 @@ async def api_create_teacher(
     a_video: UploadFile | None = File(None),
 ) -> dict[str, Any]:
     if not name.strip():
-        raise HTTPException(400, "請輸入老師名稱")
-    if not page_url.strip() and a_video is None:
-        raise HTTPException(400, "請提供網頁鏈接或上傳 A 影片")
+        raise HTTPException(400, "請輸入或選取老師名稱")
+
+    raw_urls = [u.strip() for u in page_url.replace(",", "\n").splitlines() if u.strip()]
 
     jid = f"train_{uuid.uuid4().hex[:10]}"
     saved_a: Path | None = None
@@ -113,10 +157,11 @@ async def api_create_teacher(
             prof = create_teacher_from_source(
                 name=name.strip(),
                 log_cb=lambda m: _job_log(jid, m),
-                page_url=page_url.strip() or None,
+                page_urls=raw_urls or None,
                 uploaded_a_path=saved_a,
                 target_train_sec=max(rules.A_TRAIN_MIN_SEC, min(target_train_sec, rules.A_TRAIN_MAX_SEC)),
                 auto_train=True,
+                auto_fallback_enlighten=True,
             )
             _job_update(jid, status="DONE", result=prof)
         except Exception as e:
