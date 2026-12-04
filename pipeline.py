@@ -97,51 +97,77 @@ def create_teacher_from_source(
     name: str,
     log_cb: Callable[[str], None],
     page_url: str | None = None,
+    page_urls: list[str] | None = None,
     uploaded_a_path: Path | None = None,
     target_train_sec: float = A_TRAIN_RECOMMENDED_SEC,
     auto_train: bool = True,
 ) -> dict[str, Any]:
     """
-    建立新老師數據庫：
-    - 支援「網頁鏈接」或「本地上傳 A 影片」
+    建立新老師數據庫（具自動備援機制）：
+    - 支援「多組網頁鏈接（任一集同步未過自動換下一集）」或「本地上傳 A 影片」
     - 自動扣除前後音樂與字卡、切出達標長度 A_train（>= 120s）與單一完整連續段 A_carrier
     - 自動執行同步閘門檢查
-    - 自動在 AutoDL 訓練 FeatherTalk 模型並拉回權重（跑完自動關機）
+    - 自動在 AutoDL 背景訓練 FeatherTalk 模型並拉回權重（永不超時、跑完自動關機）
     """
     tid = _slugify(name)
     tdir = TEACHERS_DIR / tid
     tdir.mkdir(parents=True, exist_ok=True)
 
-    if page_url:
-        log_cb(f"步驟 1/4：解析網頁鏈接並下載 1080p 來源影片...")
-        raw_mp4 = tdir / "source_raw.mp4"
-        dl_info = download_video_1080p(page_url, raw_mp4)
-        src_mp4 = raw_mp4
-        source_meta = {"type": "url", "page_url": page_url, **dl_info}
+    urls = [u.strip() for u in (page_urls or []) if u and u.strip()]
+    if page_url and page_url.strip() and page_url.strip() not in urls:
+        urls.insert(0, page_url.strip())
+
+    prep = None
+    gate = None
+    source_meta: dict[str, Any] = {}
+    if urls:
+        last_err = None
+        for idx, u in enumerate(urls, 1):
+            try:
+                log_cb(f"步驟 1/4（候選 {idx}/{len(urls)}）：解析網頁鏈接並下載 1080p 來源影片：{u}")
+                raw_mp4 = tdir / "source_raw.mp4"
+                dl_info = download_video_1080p(u, raw_mp4)
+                log_cb("步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），切出 A_train 與單一連續段 A_carrier（1080p 25格）...")
+                prep = build_a_train_and_carrier(raw_mp4, tdir, target_train_sec=target_train_sec)
+                a_train_mp4 = Path(prep["A_train"]["path"])
+                log_cb("步驟 3/4：執行同步閘門檢查（確認嘴型開合與聲音對齊）...")
+                gate = check_sync_gate(a_train_mp4)
+                if gate["passed"]:
+                    source_meta = {"type": "url", "page_url": u, **dl_info}
+                    log_cb(f"同步閘門通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）！")
+                    break
+                last_err = f"候選 {u} 同步未過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）"
+                log_cb(f"{last_err}，自動切換下一集重試...")
+                prep, gate = None, None
+            except Exception as e:
+                last_err = f"候選 {u} 處理失敗：{e}"
+                log_cb(f"{last_err}，自動切換下一集重試...")
+                prep, gate = None, None
+        if prep is None or gate is None:
+            raise ValueError(f"所有候選網址皆未通過同步閘門或長度檢查。最後錯誤：{last_err}")
     elif uploaded_a_path and uploaded_a_path.exists():
         log_cb("步驟 1/4：檢查上傳的 A 影片...")
-        src_mp4 = uploaded_a_path
-        info = ffprobe_info(src_mp4)
+        info = ffprobe_info(uploaded_a_path)
         if info["duration"] < A_TRAIN_MIN_SEC:
             raise ValueError(
                 f"上傳的 A 影片長度為 {info['duration']:.1f} 秒，低於硬性規定最低 {A_TRAIN_MIN_SEC:.0f} 秒。"
             )
-        source_meta = {"type": "upload", "filename": src_mp4.name, **info}
+        source_meta = {"type": "upload", "filename": uploaded_a_path.name, **info}
+        log_cb("步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），切出 A_train 與單一連續段 A_carrier（1080p 25格）...")
+        prep = build_a_train_and_carrier(uploaded_a_path, tdir, target_train_sec=target_train_sec)
+        a_train_mp4 = Path(prep["A_train"]["path"])
+        log_cb("步驟 3/4：執行同步閘門檢查（確認嘴型開合與聲音對齊）...")
+        gate = check_sync_gate(a_train_mp4)
+        if not gate["passed"]:
+            raise ValueError(
+                f"同步閘門未通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格，人臉率={gate['face_detect_rate']}）。"
+                "請更換音畫同步良好的來源影片，避免訓練出不同步模型。"
+            )
     else:
         raise ValueError("請提供網頁鏈接或上傳 A 影片。")
 
-    log_cb("步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），切出 A_train 與單一連續段 A_carrier（1080p 25格）...")
-    prep = build_a_train_and_carrier(src_mp4, tdir, target_train_sec=target_train_sec)
     a_train_mp4 = Path(prep["A_train"]["path"])
     a_carrier_mp4 = Path(prep["A_carrier"]["path"])
-
-    log_cb("步驟 3/4：執行同步閘門檢查（確認嘴型開合與聲音對齊）...")
-    gate = check_sync_gate(a_train_mp4)
-    if not gate["passed"]:
-        raise ValueError(
-            f"同步閘門未通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格，人臉率={gate['face_detect_rate']}）。"
-            "請更換音畫同步良好的來源影片，避免訓練出不同步模型。"
-        )
 
     profile: dict[str, Any] = {
         "id": tid,

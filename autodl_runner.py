@@ -121,27 +121,62 @@ def train_teacher_on_autodl(
         if r.returncode != 0:
             raise RuntimeError(f"上傳 A_train.mp4 失敗：{r.stderr}")
 
-        script = f"""set -euo pipefail
+        script = f"""cat <<'EOF' > {r_dir}/run_train.sh
+#!/usr/bin/env bash
+set -euo pipefail
 export PATH="/root/envs/latentsync/bin:$PATH"
 cd {REMOTE_FT}
-rm -rf {r_dir}/train_A/full_body_img {r_dir}/train_A/landmarks {r_dir}/train_A/aud_hu.npy
-{REMOTE_PY} data_utils/process.py {r_dir}/train_A/train.mp4 --feather_hubert_checkpoint {REMOTE_FT}/feather_hubert.pth
-{REMOTE_PY} train.py \\
-  --dataset_dir {r_dir}/train_A \\
-  --save_dir {r_dir}/ckpt \\
-  --model feathertalk \\
-  --epochs {FT_EPOCHS} \\
-  --batchsize {FT_BATCH_SIZE} \\
-  --save_every {FT_SAVE_EVERY} \\
-  --mouth_weight {FT_MOUTH_WEIGHT} \\
-  --temporal_mouth_weight {FT_TEMPORAL_MOUTH_WEIGHT}
-find {r_dir}/ckpt -name '*.pth' ! -name 'last.pth' -delete || true
+if [ ! -f {r_dir}/ckpt/last.pth ]; then
+  if [ ! -f {r_dir}/train_A/aud_hu.npy ]; then
+    rm -rf {r_dir}/train_A/full_body_img {r_dir}/train_A/landmarks
+    {REMOTE_PY} data_utils/process.py {r_dir}/train_A/train.mp4 --feather_hubert_checkpoint {REMOTE_FT}/feather_hubert.pth
+  fi
+  {REMOTE_PY} train.py \\
+    --dataset_dir {r_dir}/train_A \\
+    --save_dir {r_dir}/ckpt \\
+    --model feathertalk \\
+    --epochs {FT_EPOCHS} \\
+    --batchsize {FT_BATCH_SIZE} \\
+    --save_every {FT_SAVE_EVERY} \\
+    --mouth_weight {FT_MOUTH_WEIGHT} \\
+    --temporal_mouth_weight {FT_TEMPORAL_MOUTH_WEIGHT}
+  find {r_dir}/ckpt -name '*.pth' ! -name 'last.pth' -delete || true
+fi
 test -f {r_dir}/ckpt/last.pth
+date -Iseconds > {r_dir}/TRAIN_DONE.txt
+EOF
+chmod +x {r_dir}/run_train.sh
+rm -f {r_dir}/TRAIN_DONE.txt
+nohup bash {r_dir}/run_train.sh > {r_dir}/train.log 2>&1 &
+echo LAUNCHED
 """
-        log_cb(f"開始遠端訓練 FeatherTalk（{FT_EPOCHS} 輪，mouth_w={FT_MOUTH_WEIGHT}）...")
-        r = _sh(SSH_BASE + [script], timeout=14400)
-        if r.returncode != 0:
-            raise RuntimeError(f"遠端訓練失敗：{r.stderr[-800:]}")
+        log_cb(f"背景啟動遠端 FeatherTalk 訓練（{FT_EPOCHS} 輪，mouth_w={FT_MOUTH_WEIGHT}，永不超時）...")
+        r = _sh(SSH_BASE + [script], timeout=120)
+        if r.returncode != 0 or "LAUNCHED" not in (r.stdout or ""):
+            raise RuntimeError(f"啟動遠端訓練失敗：{r.stderr[-500:]}")
+
+        # 輪詢遠端進度直到完成（不依賴長連線，斷線自動重連）
+        while True:
+            time.sleep(60)
+            st = _sh(
+                SSH_BASE
+                + [
+                    f"test -f {r_dir}/TRAIN_DONE.txt && echo DONE; "
+                    f"pgrep -f '[r]un_train.sh' >/dev/null && echo RUNNING || echo STOPPED; "
+                    f"tr '\\r' '\\n' < {r_dir}/train.log 2>/dev/null | grep -o 'Epoch [0-9]*/{FT_EPOCHS}' | tail -n 1"
+                ],
+                timeout=60,
+            )
+            out = (st.stdout or "").strip()
+            if "DONE" in out:
+                log_cb("遠端訓練完成！")
+                break
+            if "STOPPED" in out and "DONE" not in out:
+                err_tail = _sh(SSH_BASE + [f"tail -n 15 {r_dir}/train.log 2>/dev/null"], timeout=60).stdout
+                raise RuntimeError(f"遠端訓練異常中止：{err_tail}")
+            ep = [line for line in out.splitlines() if "Epoch" in line]
+            if ep:
+                log_cb(f"遠端訓練進度：{ep[-1]}")
 
         local_ckpt_dst.parent.mkdir(parents=True, exist_ok=True)
         log_cb("訓練完成，拉回模型權重 last.pth...")
