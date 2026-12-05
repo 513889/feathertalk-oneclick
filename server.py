@@ -20,12 +20,15 @@ from enlighten_crawler import (
     get_teacher_episodes,
     load_enlighten_catalog,
 )
+from library_versions import list_versions, set_active_version
 from pipeline import (
     APP_ROOT,
     JOBS_DIR,
     create_teacher_from_source,
     list_teachers,
+    load_teacher,
     run_lipsync_job,
+    save_teacher,
     seed_initial_teachers,
 )
 import rules
@@ -84,6 +87,11 @@ def get_rules() -> dict[str, Any]:
         "sync_max_abs_lag_frames": rules.SYNC_MAX_ABS_LAG_FRAMES,
         "epochs": rules.FT_EPOCHS,
         "mouth_weight": rules.FT_MOUTH_WEIGHT,
+        "a_min_series": rules.A_MIN_SERIES,
+        "a_visual_sharp_min": rules.A_VISUAL_SHARP_MIN,
+        "a_visual_sat_min": rules.A_VISUAL_SAT_MIN,
+        "allow_old_a_env": rules.ALLOW_OLD_A,
+        "output_audio_sr": rules.OUTPUT_AUDIO_SR,
     }
 
 
@@ -137,11 +145,17 @@ async def api_create_teacher(
     page_url: str = Form(""),
     target_train_sec: float = Form(rules.A_TRAIN_RECOMMENDED_SEC),
     a_video: UploadFile | None = File(None),
+    force_rebuild: str = Form("0"),
+    allow_old: str = Form("0"),
+    set_active: str = Form("1"),
 ) -> dict[str, Any]:
     if not name.strip():
         raise HTTPException(400, "請輸入或選取老師名稱")
 
     raw_urls = [u.strip() for u in page_url.replace(",", "\n").splitlines() if u.strip()]
+    force = force_rebuild.strip() in ("1", "true", "True", "yes")
+    allow = allow_old.strip() in ("1", "true", "True", "yes")
+    active = set_active.strip() not in ("0", "false", "False", "no")
 
     jid = f"train_{uuid.uuid4().hex[:10]}"
     saved_a: Path | None = None
@@ -162,6 +176,9 @@ async def api_create_teacher(
                 target_train_sec=max(rules.A_TRAIN_MIN_SEC, min(target_train_sec, rules.A_TRAIN_MAX_SEC)),
                 auto_train=True,
                 auto_fallback_enlighten=True,
+                force_rebuild=force,
+                allow_old=allow if allow else None,
+                set_active=active,
             )
             _job_update(jid, status="DONE", result=prof)
         except Exception as e:
@@ -172,11 +189,37 @@ async def api_create_teacher(
     return {"job_id": jid, "status": "RUNNING"}
 
 
+@app.get("/api/teachers/{teacher_id}/versions")
+def api_teacher_versions(teacher_id: str) -> dict[str, Any]:
+    try:
+        prof = load_teacher(teacher_id)
+    except FileNotFoundError as e:
+        raise HTTPException(404, str(e)) from e
+    return {
+        "teacher_id": teacher_id,
+        "active_version": prof.get("active_version"),
+        "versions": list_versions(prof),
+    }
+
+
+@app.post("/api/teachers/{teacher_id}/active_version")
+async def api_set_active_version(teacher_id: str, version_id: str = Form(...)) -> dict[str, Any]:
+    try:
+        prof = load_teacher(teacher_id)
+        set_active_version(prof, version_id)
+        save_teacher(teacher_id, prof)
+    except Exception as e:
+        raise HTTPException(400, str(e)) from e
+    return {"teacher_id": teacher_id, "active_version": version_id, "status": "OK"}
+
+
 @app.post("/api/jobs/infer")
 async def api_infer(
     teacher_id: str = Form(...),
     b_audio: UploadFile = File(...),
     b_ref_video: UploadFile | None = File(None),
+    carrier_video: UploadFile | None = File(None),
+    library_version: str = Form(""),
 ) -> dict[str, Any]:
     jid = f"infer_{uuid.uuid4().hex[:10]}"
     j_up = UPLOADS_DIR / jid
@@ -192,6 +235,12 @@ async def api_infer(
         with b_ref_path.open("wb") as f:
             shutil.copyfileobj(b_ref_video.file, f)
 
+    carrier_path: Path | None = None
+    if carrier_video is not None and carrier_video.filename:
+        carrier_path = j_up / f"carrier_{carrier_video.filename}"
+        with carrier_path.open("wb") as f:
+            shutil.copyfileobj(carrier_video.file, f)
+
     _job_update(jid, type="infer", status="RUNNING", teacher_id=teacher_id, logs=[])
 
     def _worker() -> None:
@@ -202,6 +251,8 @@ async def api_infer(
                 job_id=jid,
                 log_cb=lambda m: _job_log(jid, m),
                 b_ref_video_path=b_ref_path,
+                carrier_mp4=carrier_path,
+                library_version=library_version.strip() or None,
             )
             _job_update(jid, status="DONE", result=res)
         except Exception as e:

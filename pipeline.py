@@ -13,7 +13,19 @@ from pathlib import Path
 from typing import Any, Callable
 
 from autodl_runner import infer_on_autodl, train_teacher_on_autodl
-from enlighten_crawler import get_teacher_episodes, rank_episodes_newest_first
+from a_quality import (
+    assess_visual_quality,
+    classify_episode_age,
+    enrich_episode_meta,
+)
+from enlighten_crawler import get_teacher_episodes, rank_episodes_newest_first, series_sort_key
+from library_versions import (
+    create_version_dir,
+    migrate_legacy_to_version_if_needed,
+    register_version,
+    resolve_version,
+    set_active_version,
+)
 from local_gpu_runner import DEFAULT_FT_DIR, infer_local, train_teacher_local
 from media_utils import (
     build_a_train_and_carrier,
@@ -29,6 +41,7 @@ from media_utils import (
     run_cmd,
 )
 from rules import (
+    ALLOW_OLD_A,
     A_MIN_HEIGHT,
     A_MIN_SERIES,
     A_MIN_WIDTH,
@@ -146,24 +159,43 @@ def create_teacher_from_source(
     auto_train: bool = True,
     auto_fallback_enlighten: bool = True,
     max_candidate_attempts: int = 40,
+    force_rebuild: bool = False,
+    allow_old: bool | None = None,
+    set_active: bool = True,
 ) -> dict[str, Any]:
     """
-    建立新老師數據庫（具全自動換集備援機制）：
-    - 支援「直接選取 Enlighten 老師名稱」、「單一或多組網頁鏈接」或「本地上傳 A 影片」
-    - 若指定集數同步閘門未過，會自動從 Enlighten 目錄搜尋同一位老師的其他集數接續嘗試，直到成功
-    - 自動扣除前後音樂與字卡、切出達標長度 A_train（>= 120s）與單一完整連續段 A_carrier
-    - 自動執行同步閘門檢查
-    - 自動在本機 GPU（預設）或 AutoDL 背景訓練 FeatherTalk 模型
+    建立／追加老師參數庫版本（訓練用 A）：
+    - 網頁自動選最近集，或上傳本地訓練 A；兩者並存
+    - 新舊判定：YouTube 上架日優先，否則系列；畫面清晰／飽和度為品質閘門
+    - 僅有舊片時預設拒絕（allow_old / FT_ALLOW_OLD 可仍訓練）
+    - 已 READY 預設接續訓練；force_rebuild=True 時新建版本、不覆蓋舊庫
     """
     tid = _slugify(name)
     tdir = TEACHERS_DIR / tid
     tdir.mkdir(parents=True, exist_ok=True)
+    allow_old_flag = ALLOW_OLD_A if allow_old is None else bool(allow_old)
 
-    # 斷線續跑：若老師已切好 A_train/A_carrier，略過重新下載，直接接續／完成訓練
     prof_path = tdir / "profile.json"
-    if auto_train and uploaded_a_path is None and prof_path.exists():
+    existing: dict[str, Any] | None = None
+    if prof_path.exists():
         try:
             existing = json.loads(prof_path.read_text(encoding="utf-8"))
+            existing = migrate_legacy_to_version_if_needed(tdir, existing)
+            save_teacher(tid, existing)
+        except Exception as e:
+            log_cb(f"讀取既有 profile 失敗，改走新建：{e}")
+            existing = None
+
+    # 斷線續跑（非強制重建）
+    if (
+        auto_train
+        and not force_rebuild
+        and uploaded_a_path is None
+        and existing
+        and existing.get("a_train_path")
+        and existing.get("a_carrier_path")
+    ):
+        try:
             a_train_mp4 = Path(existing.get("a_train_path") or "")
             a_carrier_mp4 = Path(existing.get("a_carrier_path") or "")
             local_ckpt = Path(existing.get("local_ckpt_path") or (tdir / "ckpt" / "last.pth"))
@@ -186,151 +218,222 @@ def create_teacher_from_source(
                     )
                 existing["status"] = "READY"
                 existing["resumed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                # 同步 active 版本狀態
+                for v in existing.get("versions") or []:
+                    if v.get("id") == existing.get("active_version"):
+                        v["status"] = "READY"
                 save_teacher(tid, existing)
                 log_cb(f"老師「{name}」訓練接續完成！")
                 return existing
         except Exception as e:
             log_cb(f"接續既有老師資料失敗（改走完整建庫流程）：{e}")
 
+    if force_rebuild:
+        log_cb(f"強制重建：將為「{name}」新增參數庫版本（舊版保留、不覆蓋）。")
+
+    # 版本工作目錄（避免覆寫舊 A_train/ckpt）
+    tag = "upload" if uploaded_a_path else "web"
+    version_id, vdir = create_version_dir(tdir, tag=tag)
+
     urls = [u.strip() for u in (page_urls or []) if u and u.strip()]
     if page_url and page_url.strip() and page_url.strip() not in urls:
         urls.insert(0, page_url.strip())
 
-    catalog_eps: list[dict[str, str]] = []
+    catalog_eps: list[dict[str, Any]] = []
+    url_to_ep: dict[str, dict[str, Any]] = {}
     if uploaded_a_path is None and auto_fallback_enlighten:
         catalog_eps = get_teacher_episodes(name, auto_crawl=True, log_cb=log_cb)
         if catalog_eps:
             ranked = rank_episodes_newest_first(catalog_eps, min_series=A_MIN_SERIES)
+            # 對前幾個候選補日期（避免全庫都打 YouTube）
+            enriched: list[dict[str, Any]] = []
+            for i, ep in enumerate(ranked[: max(12, max_candidate_attempts)]):
+                if i < 8:
+                    log_cb(f"補齊候選新舊資訊（日期優先）：{ep.get('url')}")
+                    ep = enrich_episode_meta(ep)
+                enriched.append(ep)
+            enriched_rest = ranked[len(enriched) :]
+            ranked = rank_episodes_newest_first(enriched + enriched_rest, min_series=None)
             added = 0
-            # 明確指定的 URL 仍置頂；其餘依系列由新到舊，避開太舊世代
             for ep in ranked:
                 u = ep["url"]
+                url_to_ep[u] = ep
                 if u not in urls:
                     urls.append(u)
                     added += 1
+            only_below = all(
+                series_sort_key(ep.get("series", "")) < series_sort_key(A_MIN_SERIES)
+                for ep in catalog_eps
+            )
             log_cb(
-                f"Enlighten 老師目錄已載入「{name}」共 {len(catalog_eps)} 集"
-                f"（過濾系列>={A_MIN_SERIES} 後候選 {added} 集，由新到舊嘗試；失敗自動換集）。"
+                f"Enlighten「{name}」共 {len(catalog_eps)} 集；候選 {added}（日期優先否則系列；門檻 {A_MIN_SERIES}"
+                f"{'；注意：目錄幾乎都低於門檻' if only_below else ''}）。"
             )
 
     prep = None
     gate = None
     source_meta: dict[str, Any] = {}
+    quality_meta: dict[str, Any] | None = None
+    age_meta: dict[str, Any] | None = None
+    chosen_ep: dict[str, Any] | None = None
+    old_rejects = 0
+
+    def _handle_visual_gate(raw_mp4: Path, ep: dict[str, Any] | None, label: str) -> tuple[dict[str, Any], dict[str, Any]]:
+        nonlocal old_rejects
+        q = assess_visual_quality(raw_mp4)
+        age = classify_episode_age(ep, visual=q, min_series=A_MIN_SERIES)
+        log_cb(f"A 新舊／畫質：{age['summary']} → {'舊片警示' if age['is_old'] else '可接受'}")
+        if age["is_old"]:
+            old_rejects += 1
+            if not allow_old_flag:
+                raise ValueError(
+                    f"{label} 判定為舊片／畫質不足（{age['summary']}）。"
+                    "請換更新或更清晰的訓練 A，或加 --allow-old／FT_ALLOW_OLD=1 仍要訓練。"
+                )
+            log_cb("已啟用 allow-old：舊片仍繼續訓練（請確認你知情）。")
+        return q, age
+
     if urls:
         last_err = None
-        # 不再全庫亂抽：優先新系列；僅在前段小範圍輕微打散，避免永遠卡同一集
         try_urls = list(urls[:max_candidate_attempts])
-        head = try_urls[: min(8, len(try_urls))]
-        random.shuffle(head)
-        try_urls = head + try_urls[len(head) :]
         for idx, u in enumerate(try_urls, 1):
             try:
-                log_cb(f"步驟 1/4（候選 {idx}/{len(try_urls)}）：解析網頁鏈接並下載 1080p 來源影片：{u}")
-                raw_mp4 = tdir / "source_raw.mp4"
+                ep = url_to_ep.get(u) or {"url": u}
+                log_cb(f"步驟 1/4（候選 {idx}/{len(try_urls)}）：下載訓練用 A：{u}")
+                raw_mp4 = vdir / "source_raw.mp4"
                 dl_info = download_video_1080p(u, raw_mp4)
                 _assert_a_source_quality(dl_info, page_url=u)
+                quality_meta, age_meta = _handle_visual_gate(raw_mp4, ep, label=u)
                 log_cb(
-                    "步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），"
-                    "切出 A_train 與單一連續段 A_carrier（1080p 25格；此母片之後每次推論共用）..."
+                    "步驟 2/4：切出訓練 A_train 與驗證用連續段 A_carrier"
+                    "（量產推論請另傳正面半身載體，不必綁這條）..."
                 )
-                prep = build_a_train_and_carrier(raw_mp4, tdir, target_train_sec=target_train_sec)
+                prep = build_a_train_and_carrier(raw_mp4, vdir, target_train_sec=target_train_sec)
                 a_train_mp4 = Path(prep["A_train"]["path"])
                 a_carrier_mp4 = Path(prep["A_carrier"]["path"])
-                log_cb("步驟 3/4：執行同步閘門檢查（相關達標但延遲偏大時自動校正音畫）...")
+                log_cb("步驟 3/4：同步閘門（音畫時間軸；訓練相似度關鍵）...")
                 gate, _ = check_sync_gate_with_auto_resync(a_train_mp4, companion_mp4s=[a_carrier_mp4])
                 if gate["passed"]:
-                    source_meta = {"type": "url", "page_url": u, **dl_info}
+                    source_meta = {"type": "url", "page_url": u, **dl_info, **{k: ep.get(k) for k in ("series", "episode", "title", "upload_date", "youtube_id") if ep.get(k)}}
+                    chosen_ep = ep
                     if gate.get("auto_resync_applied"):
                         log_cb(
-                            f"同步閘門通過（自動校正延遲 {gate.get('pre_resync_lag_frames')}→{gate['best_lag_frames']} 格，"
-                            f"相關={gate['best_corr']}）！"
+                            f"同步通過（自動校正 {gate.get('pre_resync_lag_frames')}→{gate['best_lag_frames']} 格，"
+                            f"相關={gate['best_corr']}）"
                         )
                     else:
-                        log_cb(f"同步閘門通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）！")
+                        log_cb(f"同步通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）")
                     break
-                extra = ""
-                if gate.get("auto_resync_error"):
-                    extra = f"；自動校正失敗：{gate['auto_resync_error']}"
-                elif gate.get("auto_resync_attempted"):
-                    extra = "；已嘗試自動校正但仍未過"
-                last_err = f"候選 {u} 同步未過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格{extra}）"
-                log_cb(f"{last_err}，自動切換同老師下一集重試...")
+                last_err = f"候選 {u} 同步未過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）"
+                log_cb(f"{last_err}，換集...")
                 prep, gate = None, None
             except Exception as e:
-                last_err = f"候選 {u} 處理失敗：{e}"
-                log_cb(f"{last_err}，自動切換同老師下一集重試...")
+                last_err = f"候選 {u} 失敗：{e}"
+                log_cb(f"{last_err}")
                 prep, gate = None, None
+                # 舊片拒絕時繼續試下一集；若全部舊片會在結束時彙總
+                continue
         if prep is None or gate is None:
+            hint = ""
+            if old_rejects and not allow_old_flag:
+                hint = "（多個候選因舊片／畫質被拒；若仍要訓加 --allow-old）"
             raise ValueError(
-                f"已連續嘗試 {len(try_urls)} 集候選影片皆未通過同步閘門或長度檢查。最後錯誤：{last_err}"
+                f"已嘗試 {len(try_urls)} 集皆未建成訓練 A。最後錯誤：{last_err}{hint}"
             )
     elif uploaded_a_path and uploaded_a_path.exists():
-        log_cb("步驟 1/4：檢查上傳的 A 影片...")
+        log_cb("步驟 1/4：使用上傳的訓練用 A...")
         info = ffprobe_info(uploaded_a_path)
         if info["duration"] < A_TRAIN_MIN_SEC:
             raise ValueError(
-                f"上傳的 A 影片長度為 {info['duration']:.1f} 秒，低於硬性規定最低 {A_TRAIN_MIN_SEC:.0f} 秒。"
+                f"上傳的 A 長度 {info['duration']:.1f}s < 最低 {A_TRAIN_MIN_SEC:.0f}s。"
             )
         _assert_a_source_quality(info, page_url=uploaded_a_path.name)
+        raw_mp4 = vdir / "source_raw.mp4"
+        shutil.copy2(uploaded_a_path, raw_mp4)
+        quality_meta, age_meta = _handle_visual_gate(raw_mp4, {"url": uploaded_a_path.name}, label=uploaded_a_path.name)
         source_meta = {"type": "upload", "filename": uploaded_a_path.name, **info}
-        log_cb(
-            "步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），"
-            "切出 A_train 與單一連續段 A_carrier（1080p 25格；此母片之後每次推論共用）..."
-        )
-        prep = build_a_train_and_carrier(uploaded_a_path, tdir, target_train_sec=target_train_sec)
+        log_cb("步驟 2/4：切出 A_train 與驗證用 A_carrier...")
+        prep = build_a_train_and_carrier(raw_mp4, vdir, target_train_sec=target_train_sec)
         a_train_mp4 = Path(prep["A_train"]["path"])
         a_carrier_mp4 = Path(prep["A_carrier"]["path"])
-        log_cb("步驟 3/4：執行同步閘門檢查（相關達標但延遲偏大時自動校正音畫）...")
+        log_cb("步驟 3/4：同步閘門...")
         gate, _ = check_sync_gate_with_auto_resync(a_train_mp4, companion_mp4s=[a_carrier_mp4])
         if not gate["passed"]:
             raise ValueError(
-                f"同步閘門未通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格，人臉率={gate['face_detect_rate']}）。"
-                "請更換音畫同步良好的來源影片，避免訓練出不同步模型。"
+                f"同步閘門未通過（相關={gate['best_corr']}，延遲={gate['best_lag_frames']}格）。"
             )
     else:
-        raise ValueError("請提供網頁鏈接或上傳 A 影片。")
+        raise ValueError("請提供網頁鏈接或上傳訓練用 A 影片。")
 
     a_train_mp4 = Path(prep["A_train"]["path"])
     a_carrier_mp4 = Path(prep["A_carrier"]["path"])
+    ckpt_path = vdir / "ckpt" / "last.pth"
 
-    profile: dict[str, Any] = {
-        "id": tid,
-        "name": name.strip(),
+    version_rec: dict[str, Any] = {
+        "id": version_id,
+        "kind": "train",
         "status": "PREPARED",
-        "source": source_meta,
-        "prep": prep,
         "a_train_path": str(a_train_mp4),
         "a_carrier_path": str(a_carrier_mp4),
-        "local_ckpt_path": str(tdir / "ckpt" / "last.pth"),
-        "remote_ckpt_path": f"/root/autodl-tmp/feathertalk_oneclick/teachers/{tid}/ckpt/last.pth",
+        "local_ckpt_path": str(ckpt_path),
+        "source": source_meta,
+        "prep": {
+            "speaker_segments": prep.get("speaker_segments"),
+            "total_speaker_sec": prep.get("total_speaker_sec"),
+            "A_train_segments": prep.get("A_train_segments"),
+            "A_carrier_segment": prep.get("A_carrier_segment"),
+        },
         "sync_gate": gate,
-        "catalog_episode_count": len(catalog_eps),
-        "episode_urls": [ep["url"] for ep in catalog_eps],
+        "quality": quality_meta,
+        "age": age_meta,
         "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "note": "訓練參數庫版本；量產推論請另選／上傳正面半身載體。提煉版(kind=refined)可日後由多版合成。",
     }
+    (vdir / "meta.json").write_text(json.dumps(version_rec, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    profile = existing or {
+        "id": tid,
+        "name": name.strip(),
+        "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "versions": [],
+    }
+    profile["name"] = name.strip()
+    profile["catalog_episode_count"] = len(catalog_eps)
+    register_version(profile, version_rec, set_active=set_active)
+    profile["status"] = "PREPARED"
     save_teacher(tid, profile)
 
     if auto_train:
         if _use_local_gpu():
-            log_cb("步驟 4/4：使用本機 NVIDIA GPU（如 5060 Ti 16GB）進行專人訓練...")
+            log_cb(f"步驟 4/4：本機 GPU 訓練參數庫版本 {version_id}...")
             train_teacher_local(
                 teacher_id=tid,
                 a_train_mp4=a_train_mp4,
-                local_ckpt_dst=tdir / "ckpt" / "last.pth",
+                local_ckpt_dst=ckpt_path,
                 log_cb=log_cb,
             )
         else:
-            log_cb("步驟 4/4：啟動 AutoDL GPU 進行專人訓練（完成後自動關機）...")
+            log_cb(f"步驟 4/4：AutoDL 訓練參數庫版本 {version_id}...")
             train_teacher_on_autodl(
                 teacher_id=tid,
                 a_train_mp4=a_train_mp4,
-                local_ckpt_dst=tdir / "ckpt" / "last.pth",
+                local_ckpt_dst=ckpt_path,
                 log_cb=log_cb,
                 auto_poweroff=True,
             )
-        profile["status"] = "READY"
+        version_rec["status"] = "READY"
+        for v in profile.get("versions") or []:
+            if v.get("id") == version_id:
+                v["status"] = "READY"
+        if set_active:
+            profile["status"] = "READY"
+            profile["local_ckpt_path"] = str(ckpt_path)
+        else:
+            # 非 active 時老師整體狀態仍以既有 active 為準
+            profile["status"] = existing.get("status", "READY") if existing else "READY"
+        (vdir / "meta.json").write_text(json.dumps(version_rec, ensure_ascii=False, indent=2), encoding="utf-8")
         save_teacher(tid, profile)
-        log_cb(f"老師「{name}」數據庫建置與訓練完成！")
+        log_cb(f"老師「{name}」參數庫版本 {version_id} 訓練完成（active={profile.get('active_version')}）。")
     return profile
 
 
@@ -340,17 +443,26 @@ def run_lipsync_job(
     job_id: str,
     log_cb: Callable[[str], None],
     b_ref_video_path: Path | None = None,
+    carrier_mp4: Path | None = None,
+    library_version: str | None = None,
 ) -> dict[str, Any]:
     """
-    一鍵對嘴推論流程：
-    1) 抽取 B 的 16kHz 音訊（不把 B 影片給模型）
-    2) 讀取老師數據庫中的「單一完整連續段 A_carrier」，若短於 B 自動往回格（Ping-Pong）延伸至 B 結束
-    3) AutoDL 執行 FeatherTalk 推論並輸出 1080p 25格成片 C（自動關機）
-    4) 自動量測關鍵參數並產出 report.txt 與 metrics.json
+    對嘴推論：
+    1) 抽 B 音訊（正式量產為外部音訊；驗證可為集數片段）
+    2) 推論載體：優先使用傳入的正面半身 carrier_mp4；未傳則退回該參數庫版本的訓練驗證用 A_carrier
+    3) 可指定 library_version；預設 active 參數庫
+    4) 輸出 C + 報告
     """
     teacher = load_teacher(teacher_id)
-    if teacher.get("status") != "READY":
-        raise RuntimeError(f"老師 {teacher['name']} 尚未完成訓練（狀態：{teacher.get('status')}）。")
+    teacher = migrate_legacy_to_version_if_needed(TEACHERS_DIR / teacher_id, teacher)
+    save_teacher(teacher_id, teacher)
+    ver = resolve_version(teacher, library_version)
+    if (ver.get("status") or teacher.get("status")) != "READY":
+        # active 老師 READY 但指定版本未完成時仍擋
+        if ver.get("status") and ver.get("status") != "READY":
+            raise RuntimeError(f"參數庫版本 {ver.get('id')} 尚未 READY（{ver.get('status')}）。")
+        if teacher.get("status") != "READY":
+            raise RuntimeError(f"老師 {teacher['name']} 尚未完成訓練（狀態：{teacher.get('status')}）。")
 
     jdir = JOBS_DIR / job_id
     jdir.mkdir(parents=True, exist_ok=True)
@@ -361,17 +473,42 @@ def run_lipsync_job(
     if b_dur < 1.0:
         raise ValueError("B 音訊長度異常（不足 1 秒）。")
 
-    log_cb(f"步驟 2/4：準備推論載體 A_carrier（目標 {b_dur:.1f} 秒，單一完整段 + 不足自動往回格延伸，1080p 25格）...")
-    carrier_src = Path(teacher["a_carrier_path"])
+    if carrier_mp4 and Path(carrier_mp4).exists():
+        log_cb(f"步驟 2/4：使用指定推論載體（量產正面半身）：{carrier_mp4}")
+        # 若給的是長片，先取最長講者連續段當載體核心
+        try:
+            runs = detect_speaker_segments(Path(carrier_mp4))
+        except Exception:
+            runs = []
+        prepared = jdir / "infer_carrier_source.mp4"
+        if runs:
+            longest = max(runs, key=lambda r: r[1] - r[0])
+            c0 = float(longest[0] + 1)
+            cdur = min(float(longest[1] - longest[0] - 2), 120.0)
+            normalize_video_1080p25(
+                Path(carrier_mp4), prepared, keep_audio=False, start_sec=c0, duration_sec=max(cdur, 30.0)
+            )
+            carrier_src = prepared
+        else:
+            normalize_video_1080p25(Path(carrier_mp4), prepared, keep_audio=False)
+            carrier_src = prepared
+        log_cb(f"載體來源=指定影片；參數庫版本={ver.get('id')}")
+    else:
+        log_cb(
+            f"步驟 2/4：未指定量產載體，改用參數庫版本 {ver.get('id')} 的驗證用 A_carrier"
+            "（僅驗證流程；量產請另傳正面半身 A）..."
+        )
+        carrier_src = Path(ver.get("a_carrier_path") or teacher["a_carrier_path"])
+
     carrier_ext = jdir / "A_carrier_extended_1080p25.mp4"
     ext_info = build_pingpong_carrier(carrier_src, target_sec=b_dur, out_mp4=carrier_ext)
 
     out_c = jdir / "C_1080p25.mp4"
-    local_ckpt = Path(teacher["local_ckpt_path"]) if teacher.get("local_ckpt_path") else None
+    local_ckpt = Path(ver.get("local_ckpt_path") or teacher.get("local_ckpt_path") or "")
     if _use_local_gpu():
-        log_cb("步驟 3/4：使用本機 NVIDIA GPU 執行 FeatherTalk 推論（1080p 25格）...")
-        if not local_ckpt or not local_ckpt.exists():
-            raise FileNotFoundError(f"本機找不到老師 {teacher_id} 的權重檔：{local_ckpt}")
+        log_cb("步驟 3/4：本機 GPU FeatherTalk 推論（1080p 25格）...")
+        if not local_ckpt.exists():
+            raise FileNotFoundError(f"找不到參數庫權重：{local_ckpt}")
         infer_local(
             carrier_ext_mp4=carrier_ext,
             b_wav=b_wav,
@@ -381,7 +518,7 @@ def run_lipsync_job(
             teacher_id=teacher_id,
         )
     else:
-        log_cb("步驟 3/4：送往 AutoDL 執行 FeatherTalk 推論（完成後自動關機）...")
+        log_cb("步驟 3/4：AutoDL FeatherTalk 推論...")
         infer_on_autodl(
             teacher_id=teacher_id,
             job_id=job_id,
@@ -415,6 +552,8 @@ def run_lipsync_job(
     return {
         "job_id": job_id,
         "teacher": teacher["name"],
+        "library_version": ver.get("id"),
+        "carrier_mode": "provided" if carrier_mp4 else "train_a_carrier",
         "output_video": str(out_c),
         "report_txt": str(report_txt),
         "metrics_json": str(metrics_json),
@@ -429,13 +568,16 @@ def run_full_auto(
     target_train_sec: float = A_TRAIN_RECOMMENDED_SEC,
     b_max_sec: float = 60.0,
     b_max_candidates: int = 8,
+    force_rebuild: bool = False,
+    allow_old: bool | None = None,
+    carrier_mp4: Path | None = None,
+    library_version: str | None = None,
 ) -> dict[str, Any]:
     """
     全自動一條龍（驗證向）：
-    1) 嚴選 A 入素材庫（新系列、1080p、有音訊、音畫同步閘門）→ 訓練
-       A_carrier 之後每次推論共用，故畫面／音訊／同步標準最高。
-    2) 自動取一段 B 僅供驗證管線（正式量產 B 應改接外部全新音訊，不從集數取樣）
-    3) 推論成片 C + 並排 + 報告
+    1) 訓練用 A → 新參數庫版本（可 force_rebuild；舊版並存）
+    2) 驗證用 B（正式量產請改外部音訊）
+    3) 推論：可另傳量產載體 carrier_mp4；否則用該版本驗證 A_carrier
     """
     prof = create_teacher_from_source(
         name=name,
@@ -443,6 +585,8 @@ def run_full_auto(
         target_train_sec=target_train_sec,
         auto_train=True,
         auto_fallback_enlighten=True,
+        force_rebuild=force_rebuild,
+        allow_old=allow_old,
     )
     tid = prof["id"]
     a_url = (prof.get("source") or {}).get("page_url", "")
@@ -509,6 +653,8 @@ def run_full_auto(
         job_id=job_id,
         log_cb=log_cb,
         b_ref_video_path=b_clip,
+        carrier_mp4=carrier_mp4,
+        library_version=library_version or prof.get("active_version"),
     )
 
     side_mp4 = jdir / "C_vs_B_side.mp4"

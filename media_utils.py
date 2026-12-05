@@ -114,6 +114,7 @@ def resolve_video_url(page_url: str) -> str:
         req = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
         html = urllib.request.urlopen(req, timeout=60).read().decode("utf-8", errors="replace")
         for pat in (
+            r"img\.youtube\.com/vi/([A-Za-z0-9_-]{6,})/",
             r"youtube\.com/embed/([A-Za-z0-9_-]{6,})",
             r"youtu\.be/([A-Za-z0-9_-]{6,})",
             r"youtube\.com/watch\?v=([A-Za-z0-9_-]{6,})",

@@ -192,15 +192,18 @@ def series_sort_key(series: str) -> tuple[str, int]:
 
 
 def episode_recency_key(ep: dict[str, str]) -> tuple:
-    """越新越大，供 reverse 排序。"""
-    return (series_sort_key(ep.get("series", "")), str(ep.get("episode", "")).zfill(4))
+    """越新越大。有 upload_date(YYYYMMDD) 時日期優先，否則系列+集數。"""
+    ud = str(ep.get("upload_date") or "")
+    if re.fullmatch(r"\d{8}", ud):
+        return (1, ud, series_sort_key(ep.get("series", "")), str(ep.get("episode", "")).zfill(4))
+    return (0, "00000000", series_sort_key(ep.get("series", "")), str(ep.get("episode", "")).zfill(4))
 
 
 def filter_episodes_by_min_series(
     episodes: list[dict[str, str]],
     min_series: str,
 ) -> list[dict[str, str]]:
-    """過濾掉比 min_series 更舊的集數。若過濾後為空則退回原清單（避免老師只剩舊片時完全無候選）。"""
+    """過濾掉比 min_series 更舊的集數。若過濾後為空則退回原清單（讓上層改走舊片警示／allow-old）。"""
     floor = series_sort_key(min_series)
     kept = [ep for ep in episodes if series_sort_key(ep.get("series", "")) >= floor]
     return kept if kept else list(episodes)
@@ -209,10 +212,13 @@ def filter_episodes_by_min_series(
 def rank_episodes_newest_first(
     episodes: list[dict[str, str]],
     min_series: str | None = None,
+    prefer_min_series: bool = True,
 ) -> list[dict[str, str]]:
-    """先依最低系列過濾，再由新到舊排序。"""
+    """由新到舊排序。prefer_min_series=True 時先嘗試系列門檻內；若空則退回全清單。"""
     eps = list(episodes)
-    if min_series:
-        eps = filter_episodes_by_min_series(eps, min_series)
+    if prefer_min_series and min_series:
+        filtered = filter_episodes_by_min_series(eps, min_series)
+        # filter 在空時會退回原清單；若原清單全低於門檻，標記由呼叫端處理
+        eps = filtered
     eps.sort(key=episode_recency_key, reverse=True)
     return eps
