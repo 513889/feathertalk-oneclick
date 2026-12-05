@@ -2,10 +2,9 @@
 """Verify name-only create path up to sync gate (no GPU train)."""
 from __future__ import annotations
 import sys, time
-from pathlib import Path
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 sys.stderr.reconfigure(encoding="utf-8", errors="replace")
-from pipeline import create_teacher
+from pipeline import create_teacher_from_source
 
 NAME = "正益老師"
 
@@ -14,7 +13,7 @@ def log(m: str) -> None:
 
 log(f"=== name-only prep verify: {NAME} (auto_train=False) ===")
 try:
-    out = create_teacher(
+    out = create_teacher_from_source(
         name=NAME,
         page_url=None,
         uploaded_a_path=None,
