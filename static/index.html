@@ -60,7 +60,7 @@
   </div>
   <div class="rules-bar" id="rulesBar"></div>
   <div class="note" id="helpNote">
-    <div><strong>自己上傳訓練片 A：</strong>至少 120 秒；建議 180–300 秒、1080p、有聲音、嘴型與聲音對得準。</div>
+    <div><strong>自己上傳訓練片 A：</strong>至少 120 秒；建議 180–300 秒、1080p、有聲音、嘴型與聲音對得準。上傳片同樣會過清晰度／飽和度檢查（過糊仍會拒，除非勾「允許舊片」）。</div>
     <div style="margin-top:6px;"><strong>自動從目錄取片：</strong>系統會優先較新、較清晰的集；訓練時固定湊約 180 秒講者片段（可拼接多段，但推論載體必須是連續一段）。</div>
     <div style="margin-top:6px;"><strong>目錄集數：</strong>一位老師上百集是正常的（跨多年多系列加總，網址不重複）。下拉顯示的是「這位老師在 Enlighten 上的全部集數」，不是這次一次全下載。</div>
   </div>
@@ -126,7 +126,7 @@
         <input type="checkbox" id="allowOld" />
         <div>
           <div>允許舊片／低畫質仍訓練</div>
-          <div class="hint">預設若判定過舊或太糊會拒絕。勾選表示你知情仍要練。</div>
+          <div class="hint">目錄自動取片與自己上傳的 A 都適用。預設過舊／太糊會拒；勾選＝知情仍要練。</div>
         </div>
       </div>
       <div class="checkrow">
@@ -164,7 +164,7 @@ async function init() {
     `成片：${r.resolution} ${r.fps}格，音訊 ${r.output_audio_sr || 44100}Hz`,
     `訓練片建議 ${r.a_train_recommended_sec}–${r.a_train_max_sec} 秒（最低 ${r.a_train_min_sec} 秒）`,
     `取片偏好：較新系列（參考門檻 ${r.a_min_series || 'a20'}；若這位老師沒有更新系列，會改用其現有最新集並警示）`,
-    `畫質門檻：清晰度／色彩飽和度過低會當舊片拒絕（可勾「允許舊片」）`,
+    `畫質門檻：套在「這次拿來訓練的那條 A」（目錄下載或自己上傳都算）；過糊／過淡會拒，可勾「允許舊片」仍練`,
     `音畫對齊檢查：嘴型開合要跟聲音起伏對得上（對不齊就換集，避免練歪）`
   ].map(s => `<span class="pill">${s}</span>`).join('');
   setupDropzones();
