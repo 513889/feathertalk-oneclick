@@ -200,12 +200,14 @@ def infer_local(
     """使用本機 GPU 執行 FeatherTalk 推論並輸出 1080p 25格成片 C。"""
     py = sys.executable
     jdir = local_out_c_mp4.parent
-    # 推論中間檔也走 ASCII，避免 OpenCV 踩中文路徑
+    # 推論中間檔也走 ASCII，避免 OpenCV 踩中文路徑（job_id 常含中文老師名）
     key = teacher_id or jdir.name
-    infer_dir = _ascii_work_for(key) / "infer" / jdir.name
+    job_ascii = hashlib.sha1(jdir.name.encode("utf-8")).hexdigest()[:16]
+    infer_dir = _ascii_work_for(key) / "infer" / job_ascii
     if infer_dir.exists():
         shutil.rmtree(infer_dir, ignore_errors=True)
     infer_dir.mkdir(parents=True, exist_ok=True)
+    log_cb(f"本機 GPU：推論 ASCII 目錄 {infer_dir}")
 
     a_mux = infer_dir / "A.mp4"
     log_cb("本機 GPU：準備推論畫布與語音特徵...")
