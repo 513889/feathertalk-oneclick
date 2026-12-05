@@ -2,11 +2,27 @@
 """FeatherTalk 一鍵量產管線硬性規則（寫死，不可違反）。"""
 from __future__ import annotations
 
+import os
+
 # 1. 輸出影像規格（寫死）
 TARGET_WIDTH = 1920
 TARGET_HEIGHT = 1080
 TARGET_FPS = 25
+# 模型／特徵用 16k；成片交付用 44.1k（16k AAC 在不少播放器會變成「有軌無聲」）
 TARGET_AUDIO_SR = 16000
+OUTPUT_AUDIO_SR = 44100
+
+# ---------------------------------------------------------------------------
+# A 素材庫（量產核心）：每位老師的訓練片 + 之後每次推論共用的母片 A_carrier
+# 必須同時滿足：畫面高標準、有音訊、音畫時間軸同步。B 僅供管線驗證，正式量產 B
+# 會是外部全新音訊，不會從現有集數取樣。
+# ---------------------------------------------------------------------------
+# Enlighten 目錄沒有上架日期欄；系列代號近似世代（a01 舊 → a29 新）。
+# 可用 FT_MIN_SERIES 覆寫（例如 a18）。
+A_MIN_SERIES = (os.environ.get("FT_MIN_SERIES") or "a20").strip().lower()
+A_MIN_WIDTH = 1920
+A_MIN_HEIGHT = 1080
+A_REQUIRE_AUDIO = True
 
 # 2. A 素材長度規則（寫死）
 # - 訓練用 A_train：允許拼接多段純講者片段，但總長必須 >= 120 秒（建議 180~300 秒）
@@ -21,12 +37,12 @@ A_CARRIER_TARGET_SEC = 120.0
 ALLOW_CARRIER_SPLICE = False
 ENABLE_PINGPONG_LOOP = True
 
-# 3. 講者段落偵測規則（自動扣除片頭音樂、經文字卡、片尾音樂）
+# 3. 講者段落偵測規則（自動扣除前後音樂與經文字卡）
 INTRO_SKIP_SEC = 20
 OUTRO_SKIP_SEC = 6
 MIN_SPEAKER_RUN_SEC = 5
 
-# 4. 同步閘門規則（嘴型開合 vs 聲音能量）
+# 4. 同步閘門規則（嘴型開合 vs 聲音能量）— 入庫前必過，否則換集
 SYNC_MIN_CORR = 0.15
 SYNC_MAX_ABS_LAG_FRAMES = 5
 # 若相關達標但延遲偏大（常見於部分老師片源），允許自動校正音畫後再驗一次

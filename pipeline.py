@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from autodl_runner import infer_on_autodl, train_teacher_on_autodl
-from enlighten_crawler import get_teacher_episodes
+from enlighten_crawler import get_teacher_episodes, rank_episodes_newest_first
 from local_gpu_runner import DEFAULT_FT_DIR, infer_local, train_teacher_local
 from media_utils import (
     build_a_train_and_carrier,
@@ -28,13 +28,35 @@ from media_utils import (
     normalize_video_1080p25,
     run_cmd,
 )
-from rules import A_TRAIN_MIN_SEC, A_TRAIN_RECOMMENDED_SEC
+from rules import (
+    A_MIN_HEIGHT,
+    A_MIN_SERIES,
+    A_MIN_WIDTH,
+    A_REQUIRE_AUDIO,
+    A_TRAIN_MIN_SEC,
+    A_TRAIN_RECOMMENDED_SEC,
+    OUTPUT_AUDIO_SR,
+)
 
 APP_ROOT = Path(__file__).resolve().parent
 TEACHERS_DIR = APP_ROOT / "teachers"
 JOBS_DIR = APP_ROOT / "jobs"
 TEACHERS_DIR.mkdir(parents=True, exist_ok=True)
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _assert_a_source_quality(dl_info: dict[str, Any], page_url: str = "") -> None:
+    """A 入庫前畫面／音訊硬門檻（母片會重複用於之後所有推論）。"""
+    width = int(dl_info.get("width") or 0)
+    height = int(dl_info.get("height") or 0)
+    has_audio = bool(dl_info.get("has_audio"))
+    label = page_url or "A 來源"
+    if width < A_MIN_WIDTH or height < A_MIN_HEIGHT:
+        raise ValueError(
+            f"{label} 解析度 {width}x{height} 低於 A 入庫標準 {A_MIN_WIDTH}x{A_MIN_HEIGHT}。"
+        )
+    if A_REQUIRE_AUDIO and not has_audio:
+        raise ValueError(f"{label} 無音訊軌，無法保證音畫同步訓練，拒絕入庫。")
 
 
 def _use_local_gpu() -> bool:
@@ -178,14 +200,17 @@ def create_teacher_from_source(
     if uploaded_a_path is None and auto_fallback_enlighten:
         catalog_eps = get_teacher_episodes(name, auto_crawl=True, log_cb=log_cb)
         if catalog_eps:
+            ranked = rank_episodes_newest_first(catalog_eps, min_series=A_MIN_SERIES)
             added = 0
-            for ep in catalog_eps:
+            # 明確指定的 URL 仍置頂；其餘依系列由新到舊，避開太舊世代
+            for ep in ranked:
                 u = ep["url"]
                 if u not in urls:
                     urls.append(u)
                     added += 1
             log_cb(
-                f"Enlighten 老師目錄已載入「{name}」共 {len(catalog_eps)} 集（自動備援池新增 {added} 集，失敗將自動換集重試）。"
+                f"Enlighten 老師目錄已載入「{name}」共 {len(catalog_eps)} 集"
+                f"（過濾系列>={A_MIN_SERIES} 後候選 {added} 集，由新到舊嘗試；失敗自動換集）。"
             )
 
     prep = None
@@ -193,16 +218,21 @@ def create_teacher_from_source(
     source_meta: dict[str, Any] = {}
     if urls:
         last_err = None
-        # 新舊系列混抽，避免只卡在最新幾集（延遲偏大常見）
-        shuffled = list(urls)
-        random.shuffle(shuffled)
-        try_urls = shuffled[:max_candidate_attempts]
+        # 不再全庫亂抽：優先新系列；僅在前段小範圍輕微打散，避免永遠卡同一集
+        try_urls = list(urls[:max_candidate_attempts])
+        head = try_urls[: min(8, len(try_urls))]
+        random.shuffle(head)
+        try_urls = head + try_urls[len(head) :]
         for idx, u in enumerate(try_urls, 1):
             try:
                 log_cb(f"步驟 1/4（候選 {idx}/{len(try_urls)}）：解析網頁鏈接並下載 1080p 來源影片：{u}")
                 raw_mp4 = tdir / "source_raw.mp4"
                 dl_info = download_video_1080p(u, raw_mp4)
-                log_cb("步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），切出 A_train 與單一連續段 A_carrier（1080p 25格）...")
+                _assert_a_source_quality(dl_info, page_url=u)
+                log_cb(
+                    "步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），"
+                    "切出 A_train 與單一連續段 A_carrier（1080p 25格；此母片之後每次推論共用）..."
+                )
                 prep = build_a_train_and_carrier(raw_mp4, tdir, target_train_sec=target_train_sec)
                 a_train_mp4 = Path(prep["A_train"]["path"])
                 a_carrier_mp4 = Path(prep["A_carrier"]["path"])
@@ -241,8 +271,12 @@ def create_teacher_from_source(
             raise ValueError(
                 f"上傳的 A 影片長度為 {info['duration']:.1f} 秒，低於硬性規定最低 {A_TRAIN_MIN_SEC:.0f} 秒。"
             )
+        _assert_a_source_quality(info, page_url=uploaded_a_path.name)
         source_meta = {"type": "upload", "filename": uploaded_a_path.name, **info}
-        log_cb("步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），切出 A_train 與單一連續段 A_carrier（1080p 25格）...")
+        log_cb(
+            "步驟 2/4：偵測講者人臉段落（自動扣除前後音樂與經文字卡），"
+            "切出 A_train 與單一連續段 A_carrier（1080p 25格；此母片之後每次推論共用）..."
+        )
         prep = build_a_train_and_carrier(uploaded_a_path, tdir, target_train_sec=target_train_sec)
         a_train_mp4 = Path(prep["A_train"]["path"])
         a_carrier_mp4 = Path(prep["A_carrier"]["path"])
@@ -397,11 +431,11 @@ def run_full_auto(
     b_max_candidates: int = 8,
 ) -> dict[str, Any]:
     """
-    全自動一條龍：
-    1) 依老師名稱從 Enlighten 目錄自動取樣 A（同步閘門未過自動換集）→ 建庫 → 訓練
-    2) 自動從同一老師的「其他集」挑選 B（不與 A 同集），取前 b_max_sec 秒作為驅動音訊
-    3) 自動推論產出 1080p 25格成片 C，並輸出 report.txt / metrics.json
-    全程無需人工介入。
+    全自動一條龍（驗證向）：
+    1) 嚴選 A 入素材庫（新系列、1080p、有音訊、音畫同步閘門）→ 訓練
+       A_carrier 之後每次推論共用，故畫面／音訊／同步標準最高。
+    2) 自動取一段 B 僅供驗證管線（正式量產 B 應改接外部全新音訊，不從集數取樣）
+    3) 推論成片 C + 並排 + 報告
     """
     prof = create_teacher_from_source(
         name=name,
@@ -414,23 +448,30 @@ def run_full_auto(
     a_url = (prof.get("source") or {}).get("page_url", "")
     a_norm = a_url.rstrip("/")
 
-    b_pool = [ep["url"] for ep in get_teacher_episodes(name, auto_crawl=False) if ep["url"].rstrip("/") != a_norm]
+    # 驗證用 B：優先較新系列；不與 A 同集，避免「把訓練原音再當驅動」造成虛假樂觀
+    ranked_b = rank_episodes_newest_first(
+        get_teacher_episodes(name, auto_crawl=False), min_series=A_MIN_SERIES
+    )
+    b_pool = [ep["url"] for ep in ranked_b if ep["url"].rstrip("/") != a_norm]
     if not b_pool:
-        raise ValueError(f"老師「{name}」目錄中沒有其他集可作為 B（不可與 A 同集）。")
+        raise ValueError(f"老師「{name}」沒有可用的驗證用 B 候選集。")
 
     # job 目錄名避免中文：Windows OpenCV 無法可靠讀取含非 ASCII 的路徑
     job_tag = hashlib.sha1(tid.encode("utf-8")).hexdigest()[:10]
     job_id = f"auto_{job_tag}_{time.strftime('%Y%m%d_%H%M%S')}"
     jdir = JOBS_DIR / job_id
     jdir.mkdir(parents=True, exist_ok=True)
-    log_cb(f"步驟 5/5：自動挑選 B（同老師其他集，不與 A 同集；共 {len(b_pool)} 個候選，最多嘗試 {b_max_candidates} 集）...")
+    log_cb(
+        f"步驟 5/5：選驗證用 B（非正式量產音訊；同老師較新系列、不與 A 同集；"
+        f"候選 {len(b_pool)}，最多試 {b_max_candidates}）..."
+    )
 
     b_clip = None
     b_url_used = None
     last_err = None
     for idx, u in enumerate(b_pool[:b_max_candidates], 1):
         try:
-            log_cb(f"B 候選 {idx}/{min(len(b_pool), b_max_candidates)}：下載 {u}")
+            log_cb(f"B 驗證候選 {idx}/{min(len(b_pool), b_max_candidates)}：下載 {u}")
             raw_b = jdir / "B_source_raw.mp4"
             download_video_1080p(u, raw_b)
             runs = detect_speaker_segments(raw_b)
@@ -447,7 +488,7 @@ def run_full_auto(
                     "-t", f"{b_max_sec:.2f}",
                     "-vf", "scale=1920:1080:force_original_aspect_ratio=decrease,pad=1920:1080:(ow-iw)/2:(oh-ih)/2,fps=25",
                     "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-                    "-c:a", "aac", "-ar", "44100", "-ac", "1", "-b:a", "128k",
+                    "-c:a", "aac", "-ar", str(OUTPUT_AUDIO_SR), "-ac", "1", "-b:a", "128k",
                     str(b_clip),
                 ],
                 timeout=900,
@@ -459,9 +500,9 @@ def run_full_auto(
             log_cb(f"{last_err}，自動換下一集重試...")
             b_clip = None
     if b_clip is None:
-        raise ValueError(f"所有 B 候選皆失敗。最後錯誤：{last_err}")
+        raise ValueError(f"所有驗證用 B 候選皆失敗。最後錯誤：{last_err}")
 
-    log_cb(f"B 來源確定：{b_url_used}（講者實說段 {b_max_sec:.0f} 秒），開始推論...")
+    log_cb(f"驗證用 B 確定：{b_url_used}（{b_max_sec:.0f} 秒），開始推論...")
     result = run_lipsync_job(
         teacher_id=tid,
         b_input_path=b_clip,
@@ -481,15 +522,15 @@ def run_full_auto(
                 "-i", str(out_c),
                 "-i", str(b_ref),
                 "-filter_complex", "[0:v]scale=960:540[v0];[1:v]scale=960:540[v1];[v0][v1]hstack=inputs=2[v]",
-                "-map", "[v]", "-map", "0:a",
+                "-map", "[v]", "-map", "0:a?",
                 "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-b:a", "128k", "-shortest",
+                "-c:a", "aac", "-ar", str(OUTPUT_AUDIO_SR), "-ac", "1", "-b:a", "128k", "-shortest",
                 str(side_mp4),
             ],
             timeout=600,
         )
         result["side_video"] = str(side_mp4)
 
-    log_cb(f"一條龍完成：老師={name}，A={a_url}，B={b_url_used}，成片={result['output_video']}，並排={side_mp4}")
+    log_cb(f"一條龍完成：老師={name}，A={a_url}，B(驗證)={b_url_used}，成片={result['output_video']}，並排={side_mp4}")
     return {"teacher": prof, "a_url": a_url, "b_url": b_url_used, "job": result}
 

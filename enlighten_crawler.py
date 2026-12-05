@@ -180,3 +180,39 @@ def get_teacher_episodes(
         if _normalize_teacher_key(tname) == key or key in tname:
             return list(eps)
     return []
+
+
+def series_sort_key(series: str) -> tuple[str, int]:
+    """系列代號排序鍵：a29 > a20 > a09。"""
+    s = (series or "").strip().lower()
+    m = re.match(r"^([a-z]+)(\d+)$", s)
+    if not m:
+        return (s, 0)
+    return (m.group(1), int(m.group(2)))
+
+
+def episode_recency_key(ep: dict[str, str]) -> tuple:
+    """越新越大，供 reverse 排序。"""
+    return (series_sort_key(ep.get("series", "")), str(ep.get("episode", "")).zfill(4))
+
+
+def filter_episodes_by_min_series(
+    episodes: list[dict[str, str]],
+    min_series: str,
+) -> list[dict[str, str]]:
+    """過濾掉比 min_series 更舊的集數。若過濾後為空則退回原清單（避免老師只剩舊片時完全無候選）。"""
+    floor = series_sort_key(min_series)
+    kept = [ep for ep in episodes if series_sort_key(ep.get("series", "")) >= floor]
+    return kept if kept else list(episodes)
+
+
+def rank_episodes_newest_first(
+    episodes: list[dict[str, str]],
+    min_series: str | None = None,
+) -> list[dict[str, str]]:
+    """先依最低系列過濾，再由新到舊排序。"""
+    eps = list(episodes)
+    if min_series:
+        eps = filter_episodes_by_min_series(eps, min_series)
+    eps.sort(key=episode_recency_key, reverse=True)
+    return eps

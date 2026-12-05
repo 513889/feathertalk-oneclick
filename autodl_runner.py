@@ -16,6 +16,7 @@ from rules import (
     FT_MOUTH_WEIGHT,
     FT_SAVE_EVERY,
     FT_TEMPORAL_MOUTH_WEIGHT,
+    OUTPUT_AUDIO_SR,
     TARGET_FPS,
     TARGET_HEIGHT,
     TARGET_WIDTH,
@@ -272,8 +273,9 @@ export FEATHERTALK_DIR={REMOTE_FT}
   --model feathertalk \\
   --save_path {r_job}/C_raw.mp4
 ffmpeg -y -loglevel error -i {r_job}/C_raw.mp4 -i {r_job}/B.wav \\
-  -vf "{vf}" -vsync cfr -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p \\
-  -c:a aac -b:a 192k -shortest {r_job}/C_1080p25.mp4
+  -vf "{vf}" -vsync cfr -map 0:v:0 -map 1:a:0 \\
+  -c:v libx264 -preset medium -crf 18 -pix_fmt yuv420p \\
+  -c:a aac -ar {OUTPUT_AUDIO_SR} -ac 1 -b:a 192k -shortest {r_job}/C_1080p25.mp4
 rm -rf {r_job}/infer_A {r_job}/C_raw.mp4
 test -f {r_job}/C_1080p25.mp4
 """
