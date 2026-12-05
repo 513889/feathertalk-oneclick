@@ -10,21 +10,30 @@
     body { margin:0; font-family:"Microsoft JhengHei","PingFang TC",sans-serif; background:var(--bg); color:var(--txt); padding:24px; }
     .wrap { max-width:1120px; margin:0 auto; }
     h1 { margin:0 0 8px; font-size:24px; }
-    .sub { color:var(--muted); margin-bottom:20px; font-size:14px; }
-    .rules-bar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:20px; }
+    .sub { color:var(--muted); margin-bottom:12px; font-size:14px; line-height:1.55; }
+    .rules-bar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
     .pill { background:#0b1220; border:1px solid var(--line); padding:6px 12px; border-radius:999px; font-size:13px; color:#cbd5e1; }
+    .note { background:#0b1220; border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:20px; font-size:13px; color:#cbd5e1; line-height:1.55; }
     .grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
     @media (max-width:860px){ .grid { grid-template-columns:1fr; } }
     .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
     .card h2 { margin:0 0 14px; font-size:18px; }
     label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
     .hint { font-size:12px; color:#64748b; margin-top:4px; line-height:1.45; }
-    input[type=text], input[type=number], select, input[type=file] {
+    input[type=text], select {
       width:100%; padding:10px; border-radius:8px; border:1px solid var(--line);
       background:#0f172a; color:var(--txt); font-size:14px;
     }
-    .checkrow { display:flex; align-items:center; gap:8px; margin-top:12px; font-size:14px; color:#e2e8f0; }
-    .checkrow input { width:auto; }
+    .dropzone {
+      width:100%; min-height:72px; padding:14px; border-radius:8px; border:1px dashed #475569;
+      background:#0f172a; color:#94a3b8; font-size:13px; cursor:pointer; display:flex; align-items:center; justify-content:center;
+      text-align:center; line-height:1.4; transition:border-color .15s, background .15s;
+    }
+    .dropzone.dragover { border-color:var(--pri); background:#172554; color:#dbeafe; }
+    .dropzone.has-file { border-style:solid; border-color:#334155; color:#e2e8f0; }
+    .dropzone input[type=file] { display:none; }
+    .checkrow { display:flex; align-items:flex-start; gap:8px; margin-top:12px; font-size:14px; color:#e2e8f0; }
+    .checkrow input { width:auto; margin-top:3px; }
     button { margin-top:14px; width:100%; padding:11px; border:none; border-radius:8px; background:var(--pri); color:#fff; font-size:15px; font-weight:600; cursor:pointer; }
     button:disabled { opacity:.5; cursor:not-allowed; }
     .status-box { margin-top:20px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
@@ -32,87 +41,103 @@
     .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin:16px 0; }
     .mcard { background:#0f172a; border:1px solid var(--line); border-radius:10px; padding:12px; }
     .mcard .k { font-size:12px; color:var(--muted); }
-    .mcard .v { font-size:20px; font-weight:700; margin-top:4px; }
+    .mcard .v { font-size:18px; font-weight:700; margin-top:4px; }
     .ok { color:var(--ok); } .warn { color:var(--warn); } .err { color:var(--err); }
     video { width:100%; max-height:460px; border-radius:10px; background:#000; margin-top:12px; }
     .actions { display:flex; gap:12px; margin-top:12px; flex-wrap:wrap; }
-    .actions a, .actions button.secondary {
+    .actions a {
       color:#93c5fd; text-decoration:none; border:1px solid var(--line); padding:8px 14px; border-radius:8px; font-size:14px;
-      background:transparent; width:auto; margin-top:0; font-weight:500; cursor:pointer;
     }
   </style>
 </head>
 <body>
 <div class="wrap">
   <h1>FeatherTalk 一鍵量產管線</h1>
-  <div class="sub">訓練 A 建立參數庫（可多版並存）；量產推論另傳正面半身載體 A + 外部 B。驗證可用集數 B。</div>
+  <div class="sub">
+    先用「訓練片 A」練出這位老師的<strong>參數庫</strong>（可留多套，不互相覆蓋）。
+    量產時再另給「正面半身載體片」+「外部音訊 B」生成成片 C。
+    驗證流程可暫時用目錄裡的音訊當 B。
+  </div>
   <div class="rules-bar" id="rulesBar"></div>
+  <div class="note" id="helpNote">
+    <div><strong>自己上傳訓練片 A：</strong>至少 120 秒；建議 180–300 秒、1080p、有聲音、嘴型與聲音對得準。</div>
+    <div style="margin-top:6px;"><strong>自動從目錄取片：</strong>系統會優先較新、較清晰的集；訓練時固定湊約 180 秒講者片段（可拼接多段，但推論載體必須是連續一段）。</div>
+    <div style="margin-top:6px;"><strong>目錄集數：</strong>一位老師上百集是正常的（跨多年多系列加總，網址不重複）。下拉顯示的是「這位老師在 Enlighten 上的全部集數」，不是這次一次全下載。</div>
+  </div>
 
   <div class="grid">
     <div class="card">
-      <h2>1. 選擇參數庫 → 推論生成 C</h2>
-      <label>選擇老師</label>
+      <h2>1. 用參數庫生成成片 C</h2>
+      <label>老師</label>
       <select id="teacherSelect"></select>
       <div id="teacherInfo" class="hint"></div>
 
-      <label>參數庫版本（新舊並存可選）</label>
+      <label>這次要用的參數庫</label>
       <select id="versionSelect"></select>
-      <div class="actions" style="margin-top:8px;">
-        <button class="secondary" type="button" onclick="setActiveVersion()">設為使用中版本</button>
-      </div>
+      <div class="hint">這裡選的就是「這次推論」實際使用的參數庫。若同一位老師有多套，可在此切換；不必再按別的按鈕。</div>
 
-      <label>上傳 B 音訊（量產請用外部全新音訊；模型只讀聲音）</label>
+      <label>音訊 B（必填）</label>
+      <div class="dropzone" id="dzBAudio" data-input="bAudio" data-accept="audio/,video/">點擊或拖放音訊／含聲音的影片到這裡</div>
       <input type="file" id="bAudio" accept="audio/*,video/*" />
+      <div class="hint">量產請用外部全新音訊。模型只讀聲音，不看 B 的畫面。</div>
 
-      <label>量產推論載體 A（正面半身影片；可與訓練 A 不同）</label>
+      <label>量產用正面半身載體片（建議填）</label>
+      <div class="dropzone" id="dzCarrier" data-input="carrierVideo" data-accept="video/">點擊或拖放正面半身影片到這裡</div>
       <input type="file" id="carrierVideo" accept="video/*" />
-      <div class="hint">不傳則退回該參數庫的驗證用 A_carrier（僅方便驗證，非正式量產母片）。</div>
+      <div class="hint">這是推論時嘴巴要貼上去的那條畫面。可與訓練片不同（字幕／標題也會不同）。若不傳，系統暫用該參數庫裡的驗證載體片。</div>
 
-      <label>選填：B 原片（只做 C vs B 對照指標，不進模型）</label>
+      <label>選填：B 的畫面（只做對照，不進模型）</label>
+      <div class="dropzone" id="dzBRef" data-input="bRefVideo" data-accept="video/">點擊或拖放對照影片到這裡</div>
       <input type="file" id="bRefVideo" accept="video/*" />
 
-      <button id="btnInfer" onclick="startInfer()">開始對嘴推論生成 C（1080p 25格）</button>
+      <button id="btnInfer" onclick="startInfer()">開始生成成片 C（1080p 25格）</button>
     </div>
 
     <div class="card">
-      <h2>2. 建立／追加訓練參數庫</h2>
+      <h2>2. 建立／追加參數庫（訓練）</h2>
       <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
-        <button id="btnCrawl" style="margin-top:0;width:auto;padding:8px 14px;background:#334155;" onclick="crawlEnlighten()">爬取／更新 Enlighten 老師清單</button>
-        <span id="catalogInfo" class="hint">載入目錄中...</span>
+        <button id="btnCrawl" style="margin-top:0;width:auto;padding:8px 14px;background:#334155;" onclick="crawlEnlighten()">更新 Enlighten 老師清單</button>
+        <span id="catalogInfo" class="hint">載入中…</span>
       </div>
 
-      <label>從 Enlighten 選老師（自動取較新集當訓練 A）</label>
+      <label>從清單選老師（自動找較新的訓練片）</label>
       <select id="enlightenSelect" onchange="onSelectEnlightenTeacher()">
-        <option value="">-- 請選擇 Enlighten 老師 --</option>
+        <option value="">-- 請選擇 --</option>
       </select>
 
       <label>老師名稱</label>
       <input type="text" id="tName" placeholder="例如：正明老師" />
 
-      <label>選填：指定訓練 A 網址（留空＝目錄由新到舊自動試）</label>
-      <input type="text" id="tUrl" placeholder="https://video.enlighten.org.tw/zh-tw/..." />
+      <label>選填：指定訓練片網址</label>
+      <input type="text" id="tUrl" placeholder="留空＝由新到舊自動試；或貼上集數網址" />
 
-      <label>或上傳訓練用 A（最低 120 秒；與網頁來源並存）</label>
+      <label>或自己上傳訓練片 A</label>
+      <div class="dropzone" id="dzTrainA" data-input="tFile" data-accept="video/">點擊或拖放訓練片到這裡（建議 180–300 秒）</div>
       <input type="file" id="tFile" accept="video/*" />
-
-      <label>目標訓練長度（秒，120–300）</label>
-      <input type="number" id="tSec" value="180" min="120" max="300" />
 
       <div class="checkrow">
         <input type="checkbox" id="forceRebuild" />
-        <label for="forceRebuild" style="margin:0;color:#e2e8f0;">強制重建新版本（不覆蓋舊參數庫）</label>
+        <div>
+          <div>強制重建參數庫（不覆蓋舊參數庫）</div>
+          <div class="hint">已有一套仍再練一套新的；舊的保留，之後可在左側下拉選要用哪一套。</div>
+        </div>
       </div>
       <div class="checkrow">
         <input type="checkbox" id="allowOld" />
-        <label for="allowOld" style="margin:0;color:#e2e8f0;">允許舊片／低畫質仍訓練（--allow-old）</label>
+        <div>
+          <div>允許舊片／低畫質仍訓練</div>
+          <div class="hint">預設若判定過舊或太糊會拒絕。勾選表示你知情仍要練。</div>
+        </div>
       </div>
       <div class="checkrow">
         <input type="checkbox" id="setActive" checked />
-        <label for="setActive" style="margin:0;color:#e2e8f0;">訓練完成後設為使用中版本</label>
+        <div>
+          <div>訓練完成後設為使用中的參數庫</div>
+          <div class="hint">設成這位老師之後預設那一套；你仍可在左側臨時改選其他套。</div>
+        </div>
       </div>
-      <div class="hint">舊片判定：YouTube 上架日優先，否則系列代號；並檢查清晰度／飽和度。僅舊片時預設拒絕。</div>
 
-      <button id="btnCreate" onclick="startCreateTeacher()">取樣＋同步檢查＋訓練參數庫</button>
+      <button id="btnCreate" onclick="startCreateTeacher()">取樣＋音畫對齊檢查＋訓練參數庫</button>
     </div>
   </div>
 
@@ -131,18 +156,63 @@
 <script>
 let teachers = [];
 let pollTimer = null;
+const TRAIN_SEC = 180;
 
 async function init() {
   const r = await fetch('/api/rules').then(x => x.json());
   document.getElementById('rulesBar').innerHTML = [
-    `輸出：${r.resolution} ${r.fps}格／音訊 ${r.output_audio_sr || 44100}Hz`,
-    `訓練 A 最低 ${r.a_train_min_sec}s（建議 ${r.a_train_recommended_sec}s）`,
-    `系列門檻 ≥ ${r.a_min_series || 'a20'}；清晰≥${r.a_visual_sharp_min}／飽和≥${r.a_visual_sat_min}`,
-    `同步閘門：相關≥${r.sync_min_corr}，延遲≤±${r.sync_max_abs_lag_frames}格`,
-    `訓練：${r.epochs}輪 / mouth_w=${r.mouth_weight}`
+    `成片：${r.resolution} ${r.fps}格，音訊 ${r.output_audio_sr || 44100}Hz`,
+    `訓練片建議 ${r.a_train_recommended_sec}–${r.a_train_max_sec} 秒（最低 ${r.a_train_min_sec} 秒）`,
+    `取片偏好：較新系列（參考門檻 ${r.a_min_series || 'a20'}；若這位老師沒有更新系列，會改用其現有最新集並警示）`,
+    `畫質門檻：清晰度／色彩飽和度過低會當舊片拒絕（可勾「允許舊片」）`,
+    `音畫對齊檢查：嘴型開合要跟聲音起伏對得上（對不齊就換集，避免練歪）`
   ].map(s => `<span class="pill">${s}</span>`).join('');
+  setupDropzones();
   await refreshTeachers();
   await refreshEnlightenCatalog();
+}
+
+function setupDropzones() {
+  document.querySelectorAll('.dropzone').forEach(dz => {
+    const input = document.getElementById(dz.dataset.input);
+    if (!input) return;
+    const acceptPrefix = (dz.dataset.accept || '').split(',').filter(Boolean);
+    const refresh = () => {
+      const f = input.files && input.files[0];
+      if (f) {
+        dz.classList.add('has-file');
+        dz.textContent = `已選：${f.name}`;
+      } else {
+        dz.classList.remove('has-file');
+        dz.textContent = dz.dataset.placeholder || '點擊或拖放檔案到這裡';
+      }
+    };
+    dz.dataset.placeholder = dz.textContent;
+    dz.addEventListener('click', () => input.click());
+    input.addEventListener('change', refresh);
+    ;['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => {
+      e.preventDefault(); e.stopPropagation(); dz.classList.add('dragover');
+    }));
+    ;['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => {
+      e.preventDefault(); e.stopPropagation(); dz.classList.remove('dragover');
+    }));
+    dz.addEventListener('drop', e => {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (!files || !files.length) return;
+      const f = files[0];
+      if (acceptPrefix.length && !acceptPrefix.some(p => (f.type || '').startsWith(p) || (p==='video/' && /\.(mp4|mov|mkv|webm)$/i.test(f.name)) || (p==='audio/' && /\.(wav|mp3|m4a|aac)$/i.test(f.name)))) {
+        // 仍允許常見副檔名；瀏覽器 type 有時為空
+        if (!/\.(mp4|mov|mkv|webm|wav|mp3|m4a|aac)$/i.test(f.name)) {
+          alert('檔案類型不符合此欄位');
+          return;
+        }
+      }
+      const dt = new DataTransfer();
+      dt.items.add(f);
+      input.files = dt.files;
+      refresh();
+    });
+  });
 }
 
 async function refreshEnlightenCatalog() {
@@ -150,26 +220,26 @@ async function refreshEnlightenCatalog() {
   const info = document.getElementById('catalogInfo');
   const sel = document.getElementById('enlightenSelect');
   const list = c.teachers || [];
-  if (list.length === 0) {
-    info.textContent = '尚未建立目錄，請先爬取。';
-    sel.innerHTML = '<option value="">-- 尚未爬取目錄 --</option>';
+  if (!list.length) {
+    info.textContent = '尚未建立清單，請先更新。';
+    sel.innerHTML = '<option value="">-- 尚未更新 --</option>';
     return;
   }
-  info.textContent = `已收錄 ${c.teacher_count} 位老師、${c.episode_count} 集（更新：${c.updated_at}）`;
-  sel.innerHTML = '<option value="">-- 請選擇 Enlighten 老師 --</option>' +
-    list.map(t => `<option value="${t.name}">${t.name}（${t.episode_count} 集｜最新 ${t.latest_series}）</option>`).join('');
+  info.textContent = `清單：${c.teacher_count} 位老師、共 ${c.episode_count} 集（${c.updated_at}）。數字是跨系列加總。`;
+  sel.innerHTML = '<option value="">-- 請選擇 --</option>' +
+    list.map(t => `<option value="${t.name}">${t.name}（目錄共 ${t.episode_count} 集｜最新系列 ${t.latest_series}）</option>`).join('');
 }
 
 async function crawlEnlighten() {
   const btn = document.getElementById('btnCrawl');
   const info = document.getElementById('catalogInfo');
   btn.disabled = true;
-  info.textContent = '正在爬取 Enlighten…';
+  info.textContent = '更新中…';
   try {
     await fetch('/api/enlighten/crawl', { method: 'POST' }).then(x => x.json());
     await refreshEnlightenCatalog();
   } catch (e) {
-    info.textContent = '爬取失敗：' + e;
+    info.textContent = '更新失敗：' + e;
   } finally {
     btn.disabled = false;
   }
@@ -185,9 +255,9 @@ async function refreshTeachers() {
   teachers = d.teachers || [];
   const sel = document.getElementById('teacherSelect');
   sel.innerHTML = teachers.map(t => {
-    const ver = t.active_version ? `｜${t.active_version}` : '';
+    const ver = t.active_version ? `｜預設 ${t.active_version}` : '';
     return `<option value="${t.id}">${t.name}（${t.status}${ver}）</option>`;
-  }).join('');
+  }).join('') || '<option value="">尚無參數庫</option>';
   sel.onchange = () => { showTeacherInfo(); refreshVersions(); };
   showTeacherInfo();
   await refreshVersions();
@@ -197,7 +267,7 @@ function showTeacherInfo() {
   const id = document.getElementById('teacherSelect').value;
   const t = teachers.find(x => x.id === id);
   document.getElementById('teacherInfo').textContent = t
-    ? `狀態：${t.status}｜使用中版本：${t.active_version || '（舊格式）'}｜建立：${t.created_at || '-'}`
+    ? `狀態：${t.status}｜預設參數庫：${t.active_version || '（尚未分套，只有一套）'}｜建立：${t.created_at || '-'}`
     : '尚無老師參數庫';
 }
 
@@ -212,36 +282,27 @@ async function refreshVersions() {
     const d = await fetch(`/api/teachers/${encodeURIComponent(tid)}/versions`).then(x => x.json());
     const vers = d.versions || [];
     if (!vers.length) {
-      sel.innerHTML = `<option value="">${d.active_version || 'legacy'}（單一庫）</option>`;
+      sel.innerHTML = `<option value="">目前只有一套參數庫</option>`;
       return;
     }
     sel.innerHTML = vers.map(v => {
-      const mark = v.id === d.active_version ? '★ ' : '';
-      const age = v.age?.is_old ? '｜舊片警示' : '';
-      return `<option value="${v.id}" ${v.id === d.active_version ? 'selected' : ''}>${mark}${v.id}（${v.status || '-'}${age}）</option>`;
+      const mark = v.id === d.active_version ? '（預設） ' : '';
+      const old = v.age?.is_old ? '｜偏舊／畫質警示' : '';
+      const when = v.created_at ? `｜${v.created_at}` : '';
+      return `<option value="${v.id}" ${v.id === d.active_version ? 'selected' : ''}>${mark}${v.id}${when}｜${v.status || '-'}${old}</option>`;
     }).join('');
   } catch (e) {
-    sel.innerHTML = `<option value="">讀取版本失敗</option>`;
+    sel.innerHTML = `<option value="">讀取失敗</option>`;
   }
 }
 
-async function setActiveVersion() {
-  const tid = document.getElementById('teacherSelect').value;
-  const vid = document.getElementById('versionSelect').value;
-  if (!tid || !vid) return alert('請先選老師與版本');
-  const fd = new FormData();
-  fd.append('version_id', vid);
-  const res = await fetch(`/api/teachers/${encodeURIComponent(tid)}/active_version`, { method:'POST', body:fd }).then(x => x.json());
-  if (res.detail) return alert(res.detail);
-  await refreshTeachers();
-  alert('已切換使用中版本：' + vid);
-}
-
 async function startCreateTeacher() {
+  const name = document.getElementById('tName').value.trim();
+  if (!name) return alert('請填老師名稱或從清單選取');
   const fd = new FormData();
-  fd.append('name', document.getElementById('tName').value);
+  fd.append('name', name);
   fd.append('page_url', document.getElementById('tUrl').value);
-  fd.append('target_train_sec', document.getElementById('tSec').value);
+  fd.append('target_train_sec', String(TRAIN_SEC));
   fd.append('force_rebuild', document.getElementById('forceRebuild').checked ? '1' : '0');
   fd.append('allow_old', document.getElementById('allowOld').checked ? '1' : '0');
   fd.append('set_active', document.getElementById('setActive').checked ? '1' : '0');
@@ -256,7 +317,7 @@ async function startInfer() {
   const tid = document.getElementById('teacherSelect').value;
   const bf = document.getElementById('bAudio').files[0];
   if (!tid) return alert('請先選擇老師');
-  if (!bf) return alert('請上傳 B 音訊');
+  if (!bf) return alert('請提供音訊 B（可拖放）');
   const fd = new FormData();
   fd.append('teacher_id', tid);
   fd.append('b_audio', bf);
@@ -268,7 +329,7 @@ async function startInfer() {
   if (ref) fd.append('b_ref_video', ref);
   const res = await fetch('/api/jobs/infer', { method:'POST', body:fd }).then(x => x.json());
   if (res.detail) return alert(res.detail);
-  watchJob(res.job_id, '對嘴推論生成 C');
+  watchJob(res.job_id, '生成成片 C');
 }
 
 function watchJob(jid, label) {
@@ -296,10 +357,9 @@ function renderResult(jid, res) {
   const cards = [
     ['綜合判定', m.verdict, m.verdict === '通過' ? 'ok' : 'warn'],
     ['畫質規格', `${m.resolution} / ${m.fps}fps`, m.spec_1080p25_ok ? 'ok' : 'err'],
-    ['參數庫版本', res.library_version || '-', 'ok'],
-    ['載體模式', res.carrier_mode === 'provided' ? '指定正面半身' : '驗證用訓練A_carrier', 'ok'],
-    ['C 與聲音同步', `${m.corr_C_vs_audio}（${m.lag_C_vs_audio_frames >= 0 ? '+' : ''}${m.lag_C_vs_audio_frames}格）`, 'ok'],
-    ['往回格延伸', m.used_pingpong_loop ? '已啟用' : '未啟用', 'ok'],
+    ['使用參數庫', res.library_version || '（單一套）', 'ok'],
+    ['載體來源', res.carrier_mode === 'provided' ? '你上傳的正面半身片' : '參數庫內驗證載體片', 'ok'],
+    ['嘴型與聲音是否對得上', `${m.corr_C_vs_audio}（差 ${m.lag_C_vs_audio_frames} 格）`, 'ok'],
   ];
   document.getElementById('metricsGrid').innerHTML = cards.map(
     ([k,v,c]) => `<div class="mcard"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`
