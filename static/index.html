@@ -8,38 +8,53 @@
     :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --txt:#f1f5f9; --muted:#94a3b8; --pri:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
     * { box-sizing:border-box; }
     body { margin:0; font-family:"Microsoft JhengHei","PingFang TC",sans-serif; background:var(--bg); color:var(--txt); padding:24px; }
-    .wrap { max-width:1120px; margin:0 auto; }
+    .wrap { max-width:1220px; margin:0 auto; }
     h1 { margin:0 0 8px; font-size:24px; }
     .sub { color:var(--muted); margin-bottom:12px; font-size:14px; line-height:1.55; }
     .rules-bar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
     .pill { background:#0b1220; border:1px solid var(--line); padding:6px 12px; border-radius:999px; font-size:13px; color:#cbd5e1; }
     .note { background:#0b1220; border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:20px; font-size:13px; color:#cbd5e1; line-height:1.55; }
     .grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; align-items:stretch; }
-    @media (max-width:860px){ .grid { grid-template-columns:1fr; } }
+    @media (max-width:960px){ .grid { grid-template-columns:1fr; } }
     .card {
-      background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px;
+      background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 18px 16px;
       height:100%; display:flex; flex-direction:column;
     }
-    .card h2 { margin:0 0 14px; font-size:18px; }
-    .card-body { flex:1 1 auto; }
-    .card-foot { margin-top:auto; padding-top:8px; }
+    .card h2 { margin:0 0 10px; font-size:18px; letter-spacing:0.01em; }
+    .card-body { flex:1 1 auto; display:flex; flex-direction:column; gap:2px; }
+    .card-foot { margin-top:auto; padding-top:10px; }
+    .row2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:6px; }
+    .row3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-top:6px; }
+    @media (max-width:1100px){
+      .row3 { grid-template-columns:1fr 1fr; }
+    }
+    @media (max-width:960px){
+      .row2, .row3 { grid-template-columns:1fr; }
+    }
+    .field { min-width:0; }
+    .field > label:first-child { margin-top:8px; }
+    .section-label {
+      display:block; font-size:12px; color:#94a3b8; margin:12px 0 6px; font-weight:600;
+      letter-spacing:0.04em; text-transform:none;
+    }
     label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
     .hint { font-size:12px; color:#64748b; margin-top:4px; line-height:1.45; }
     input[type=text], select {
-      width:100%; padding:10px; border-radius:8px; border:1px solid var(--line);
+      width:100%; padding:9px 10px; border-radius:8px; border:1px solid var(--line);
       background:#0f172a; color:var(--txt); font-size:14px;
     }
     .dropzone {
-      width:100%; min-height:72px; padding:14px; border-radius:8px; border:1px dashed #475569;
-      background:#0f172a; color:#94a3b8; font-size:13px; cursor:pointer; display:flex; align-items:center; justify-content:center;
-      text-align:center; line-height:1.4; transition:border-color .15s, background .15s;
+      width:100%; min-height:58px; padding:12px; border-radius:8px; border:1px dashed #475569;
+      background:#0f172a; color:#94a3b8; font-size:12.5px; cursor:pointer; display:flex; align-items:center; justify-content:center;
+      text-align:center; line-height:1.35; transition:border-color .15s, background .15s;
     }
+    .dropzone.compact { min-height:86px; }
     .dropzone.dragover { border-color:var(--pri); background:#172554; color:#dbeafe; }
     .dropzone.has-file { border-style:solid; border-color:#334155; color:#e2e8f0; }
     .dropzone input[type=file] { display:none; }
-    .checkrow { display:flex; align-items:flex-start; gap:8px; margin-top:12px; font-size:14px; color:#e2e8f0; }
+    .checkrow { display:flex; align-items:flex-start; gap:8px; margin-top:10px; font-size:13.5px; color:#e2e8f0; }
     .checkrow input { width:auto; margin-top:3px; }
-    button { margin-top:14px; width:100%; padding:11px; border:none; border-radius:8px; background:var(--pri); color:#fff; font-size:15px; font-weight:600; cursor:pointer; }
+    button { margin-top:12px; width:100%; padding:11px; border:none; border-radius:8px; background:var(--pri); color:#fff; font-size:15px; font-weight:600; cursor:pointer; }
     button:disabled { opacity:.5; cursor:not-allowed; }
     .status-box { margin-top:20px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
     .log { background:#020617; border:1px solid var(--line); border-radius:8px; padding:12px; font-family:Consolas,monospace; font-size:13px; max-height:220px; overflow:auto; white-space:pre-wrap; }
@@ -53,12 +68,13 @@
     .actions a {
       color:#93c5fd; text-decoration:none; border:1px solid var(--line); padding:8px 14px; border-radius:8px; font-size:14px;
     }
-    .seg { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
+    .seg { display:flex; gap:8px; margin-top:4px; flex-wrap:wrap; }
     .seg label.opt {
-      display:flex; align-items:center; gap:6px; margin:0; padding:8px 10px; border:1px solid var(--line);
-      border-radius:8px; background:#0f172a; color:#e2e8f0; font-size:13px; cursor:pointer;
+      display:flex; align-items:center; gap:6px; margin:0; padding:7px 10px; border:1px solid var(--line);
+      border-radius:8px; background:#0f172a; color:#e2e8f0; font-size:12.5px; cursor:pointer;
     }
     .seg label.opt input { width:auto; margin:0; }
+    .seg.equal > label.opt { flex:1 1 140px; justify-content:center; }
     .pathbox { display:flex; gap:8px; align-items:center; margin-top:6px; }
     .pathbox input { flex:1; }
     .pathbox button { width:auto; margin:0; padding:10px 12px; background:#334155; font-size:13px; }
@@ -92,55 +108,65 @@
       <div class="card-body">
       <h2>1. 生成成片 C（試產／量產）</h2>
 
-      <label>這次要做哪一種 C？</label>
-      <div class="seg" id="modeSeg">
-        <label class="opt"><input type="radio" name="inferMode" value="trial" onchange="onInferModeChange()" /> 試產驗證 C（量產前再驗）</label>
+      <span class="section-label">模式</span>
+      <div class="seg equal" id="modeSeg">
+        <label class="opt"><input type="radio" name="inferMode" value="trial" onchange="onInferModeChange()" /> 試產驗證 C</label>
         <label class="opt"><input type="radio" name="inferMode" value="prod" checked onchange="onInferModeChange()" /> 正式量產 C</label>
       </div>
       <div class="hint" id="modeHint">正式量產：請自備正面半身載體＋外部音訊 B。</div>
 
-      <label>老師</label>
-      <select id="teacherSelect"></select>
-      <div id="teacherInfo" class="hint"></div>
+      <div class="row2">
+        <div class="field">
+          <label>老師</label>
+          <select id="teacherSelect"></select>
+          <div id="teacherInfo" class="hint"></div>
+        </div>
+        <div class="field">
+          <label>這次要用的參數庫</label>
+          <select id="versionSelect"></select>
+          <div class="hint">選到哪套，推論就用哪套。</div>
+        </div>
+      </div>
 
-      <label>這次要用的參數庫</label>
-      <select id="versionSelect"></select>
-      <div class="hint">選到哪套，推論就用哪套。</div>
-
-      <label>載體 A 從哪來？</label>
+      <span class="section-label">載體 A</span>
       <div class="seg">
-        <label class="opt"><input type="radio" name="carrierSrc" value="upload" checked onchange="onCarrierSrcChange()" /> 自己提供正面半身片</label>
-        <label class="opt"><input type="radio" name="carrierSrc" value="library" onchange="onCarrierSrcChange()" /> 參數庫內驗證載體</label>
-        <label class="opt"><input type="radio" name="carrierSrc" value="catalog" onchange="onCarrierSrcChange()" /> 目錄集數當載體（試產常用）</label>
+        <label class="opt"><input type="radio" name="carrierSrc" value="upload" checked onchange="onCarrierSrcChange()" /> 自己提供</label>
+        <label class="opt"><input type="radio" name="carrierSrc" value="library" onchange="onCarrierSrcChange()" /> 參數庫驗證載體</label>
+        <label class="opt"><input type="radio" name="carrierSrc" value="catalog" onchange="onCarrierSrcChange()" /> 目錄集數</label>
       </div>
 
       <div id="carrierUploadBlock">
         <label>自己提供的載體片</label>
-        <div class="dropzone" id="dzCarrier" data-input="carrierVideo" data-accept="video/" data-placeholder="點擊或拖放正面半身影片到這裡">點擊或拖放正面半身影片到這裡</div>
+        <div class="dropzone" id="dzCarrier" data-input="carrierVideo" data-accept="video/" data-placeholder="點擊或拖放正面半身影片">點擊或拖放正面半身影片</div>
         <input type="file" id="carrierVideo" accept="video/*" />
       </div>
       <div id="carrierCatalogBlock" style="display:none;">
-        <label>集數網址（可留空＝自動抓這位老師較新一集）</label>
+        <label>集數網址（可留空＝自動抓較新一集）</label>
         <input type="text" id="carrierUrl" placeholder="留空自動選；或貼 Enlighten 集數網址" />
       </div>
-      <div id="carrierLibraryHint" class="hint" style="display:none;">會用「建立此參數庫時」一併切出並存檔的驗證載體 A_carrier（從訓練片切出的連續正面段）。正常 READY 的參數庫一定有；不是另外亂找。若檔案被手動刪掉才會缺，那時請改選目錄集數或自備片。</div>
+      <div id="carrierLibraryHint" class="hint" style="display:none;">用建庫時存下的驗證載體 A_carrier。正常 READY 一定有；被刪了才會缺。</div>
 
-      <label>音訊 B（必填）</label>
-      <div class="dropzone" id="dzBAudio" data-input="bAudio" data-accept="audio/,video/" data-placeholder="點擊或拖放音訊／含聲音的影片到這裡">點擊或拖放音訊／含聲音的影片到這裡</div>
-      <input type="file" id="bAudio" accept="audio/*,video/*" />
-      <div class="hint">模型只讀聲音。量產請用外部全新音訊；試產也可用含聲音的集數片段。</div>
+      <div class="row2">
+        <div class="field">
+          <label>音訊 B（必填）</label>
+          <div class="dropzone compact" id="dzBAudio" data-input="bAudio" data-accept="audio/,video/" data-placeholder="拖放音訊／含聲音影片">拖放音訊／含聲音影片</div>
+          <input type="file" id="bAudio" accept="audio/*,video/*" />
+          <div class="hint">模型只讀聲音。</div>
+        </div>
+        <div class="field">
+          <label>B 畫面（選填，做 C/B 對照）</label>
+          <div class="dropzone compact" id="dzBRef" data-input="bRefVideo" data-accept="video/" data-placeholder="拖放對照影片">拖放對照影片</div>
+          <input type="file" id="bRefVideo" accept="video/*" />
+          <div class="hint">有則出 C_vs_B；試產另出 C_vs_A。</div>
+        </div>
+      </div>
 
-      <label>選填：B 的畫面（做 C/B 左右對照，不進模型）</label>
-      <div class="dropzone" id="dzBRef" data-input="bRefVideo" data-accept="video/" data-placeholder="點擊或拖放對照影片到這裡">點擊或拖放對照影片到這裡</div>
-      <input type="file" id="bRefVideo" accept="video/*" />
-      <div class="hint">有提供就會產出 C_vs_B。試產另會自動產出 C_vs_A（對載體）。</div>
-
-      <label>輸出倉庫路徑（成片／對照片歸檔處）</label>
+      <span class="section-label">輸出倉庫</span>
       <div class="pathbox">
         <input type="text" id="deliveryRoot" placeholder="載入中…" />
-        <button type="button" onclick="saveDeliveryRoot()">儲存路徑</button>
+        <button type="button" onclick="saveDeliveryRoot()">儲存</button>
       </div>
-      <div class="hint" id="deliveryHint">預設在程式目錄下的 delivery/；可改到空間較大的槽位。不會寫死 D:。</div>
+      <div class="hint" id="deliveryHint">預設在程式目錄 delivery/；可改到空間較大的槽位。</div>
       <div class="hint" id="deliverySuggest"></div>
       </div>
       <div class="card-foot">
@@ -151,56 +177,63 @@
     <div class="card">
       <div class="card-body">
       <h2>2. 建立／追加參數庫（訓練）</h2>
-      <p class="hint" style="margin:8px 0 0;line-height:1.55;">
-        <strong>最簡用法：</strong>只要在「老師名稱」填對目錄裡有的名字（例如「正明」或「正明老師」皆可），其他欄位都可留空，按下方按鈕就會自動從 Enlighten 找較新、較清晰的集來訓練。網址與上傳訓練片都是選填，要用自己的片時再填。
+      <p class="hint" style="margin:4px 0 0;line-height:1.5;">
+        <strong>最簡用法：</strong>填對「老師名稱」就能開訓；網址與上傳皆選填。
       </p>
       <div style="display:flex;gap:8px;align-items:center;margin-top:10px;">
-        <button id="btnCrawl" style="margin-top:0;width:auto;padding:8px 14px;background:#334155;" onclick="crawlEnlighten()">更新 Enlighten 老師清單</button>
+        <button id="btnCrawl" style="margin-top:0;width:auto;padding:8px 14px;background:#334155;" onclick="crawlEnlighten()">更新清單</button>
         <span id="catalogInfo" class="hint">載入中…</span>
       </div>
 
-      <label>從清單選老師（會自動填入下方名稱）</label>
-      <select id="enlightenSelect" onchange="onSelectEnlightenTeacher()">
-        <option value="">-- 可不選；直接在下方打名字也可以 --</option>
-      </select>
-
-      <label>老師名稱（必填；有這欄就能開訓）</label>
-      <input type="text" id="tName" placeholder="例如：正明 或 正明老師" />
-      <div class="hint">名稱須對得上目錄裡的講者。填好後不必再選清單、不必貼網址、也不必上傳影片。</div>
+      <div class="row2">
+        <div class="field">
+          <label>從清單選老師</label>
+          <select id="enlightenSelect" onchange="onSelectEnlightenTeacher()">
+            <option value="">-- 可不選，直接打名字 --</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>老師名稱（必填）</label>
+          <input type="text" id="tName" placeholder="例如：正明 或 正明老師" />
+          <div class="hint">對得上目錄即可開訓。</div>
+        </div>
+      </div>
 
       <label>選填：指定某一集網址</label>
-      <input type="text" id="tUrl" placeholder="通常留空；系統會由新到舊自動試。要指定某一集再貼網址" />
+      <input type="text" id="tUrl" placeholder="通常留空；要指定某一集再貼網址" />
 
-      <label>選填：自己上傳訓練片 A（有上傳就用這條，不再自動抓目錄）</label>
-      <div class="dropzone" id="dzTrainA" data-input="tFile" data-accept="video/" data-placeholder="點擊或拖放訓練片到這裡（建議 180–300 秒）">點擊或拖放訓練片到這裡（建議 180–300 秒）</div>
+      <label>選填：自己上傳訓練片 A</label>
+      <div class="dropzone" id="dzTrainA" data-input="tFile" data-accept="video/" data-placeholder="拖放訓練片（建議 180–300 秒）">拖放訓練片（建議 180–300 秒）</div>
       <input type="file" id="tFile" accept="video/*" />
 
-      <div class="checkrow">
-        <input type="checkbox" id="forceRebuild" />
-        <div>
-          <div>強制重建參數庫（不覆蓋舊參數庫）</div>
-          <div class="hint">已有一套仍再練一套新的；舊的保留，之後可在左側下拉選要用哪一套。</div>
+      <div class="row3">
+        <div class="checkrow" style="margin-top:12px;">
+          <input type="checkbox" id="forceRebuild" />
+          <div>
+            <div>強制重建參數庫</div>
+            <div class="hint">不覆蓋舊庫</div>
+          </div>
         </div>
-      </div>
-      <div class="checkrow">
-        <input type="checkbox" id="allowOld" />
-        <div>
-          <div>允許舊片／低畫質仍訓練</div>
-          <div class="hint">目錄自動取片與自己上傳的 A 都適用。預設過舊／太糊會拒；勾選＝知情仍要練。</div>
+        <div class="checkrow" style="margin-top:12px;">
+          <input type="checkbox" id="allowOld" />
+          <div>
+            <div>允許舊片／低畫質</div>
+            <div class="hint">知情仍要練</div>
+          </div>
         </div>
-      </div>
-      <div class="checkrow">
-        <input type="checkbox" id="setActive" checked />
-        <div>
-          <div>訓練完成後設為使用中的參數庫</div>
-          <div class="hint">設成這位老師之後預設那一套；你仍可在左側臨時改選其他套。</div>
+        <div class="checkrow" style="margin-top:12px;">
+          <input type="checkbox" id="setActive" checked />
+          <div>
+            <div>完成後設為使用中</div>
+            <div class="hint">之後預設這套</div>
+          </div>
         </div>
       </div>
 
       </div>
       <div class="card-foot">
       <button id="btnCreate" onclick="startCreateTeacher()">開始訓練參數庫</button>
-      <div class="hint" style="margin-top:8px;">有上傳訓練片 A → 用你的片；沒上傳 → 依老師名稱自動從目錄取片。兩種都按這個按鈕。</div>
+      <div class="hint" style="margin-top:8px;">有上傳 A → 用你的片；沒上傳 → 依老師名稱自動取片。</div>
       </div>
     </div>
   </div>
