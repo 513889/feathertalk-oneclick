@@ -417,7 +417,10 @@ def run_full_auto(
     if not b_pool:
         raise ValueError(f"老師「{name}」目錄中沒有其他集可作為 B（不可與 A 同集）。")
 
-    job_id = f"auto_{tid}_{time.strftime('%Y%m%d_%H%M%S')}"
+    # job 目錄名避免中文，以免後續 OpenCV／第三方工具踩路徑
+    import hashlib as _hashlib
+    job_tag = _hashlib.sha1(tid.encode("utf-8")).hexdigest()[:10]
+    job_id = f"auto_{job_tag}_{time.strftime('%Y%m%d_%H%M%S')}"
     jdir = JOBS_DIR / job_id
     jdir.mkdir(parents=True, exist_ok=True)
     log_cb(f"步驟 5/5：自動挑選 B（同老師其他集，不與 A 同集；共 {len(b_pool)} 個候選，最多嘗試 {b_max_candidates} 集）...")
