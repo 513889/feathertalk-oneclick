@@ -61,7 +61,7 @@
   <div class="rules-bar" id="rulesBar"></div>
   <div class="note" id="helpNote">
     <div><strong>自己上傳訓練片 A：</strong>至少 120 秒；建議 180–300 秒、1080p、有聲音、嘴型與聲音對得準。上傳片同樣會過清晰度／飽和度檢查（過糊仍會拒，除非勾「允許舊片」）。</div>
-    <div style="margin-top:6px;"><strong>自動從目錄取片：</strong>系統會優先較新、較清晰的集；訓練時固定湊約 180 秒講者片段（可拼接多段，但推論載體必須是連續一段）。</div>
+    <div style="margin-top:6px;"><strong>自動從目錄取片：</strong>右側只要填對「老師名稱」（「正明」或「正明老師」皆可），不必貼網址、也不必上傳 A，按訓練鈕就會自動抓片。系統優先較新、較清晰的集，固定湊約 180 秒講者片段。</div>
     <div style="margin-top:6px;"><strong>目錄集數：</strong>一位老師上百集是正常的（跨多年多系列加總，網址不重複）。下拉顯示的是「這位老師在 Enlighten 上的全部集數」，不是這次一次全下載。</div>
   </div>
 
@@ -95,24 +95,28 @@
 
     <div class="card">
       <h2>2. 建立／追加參數庫（訓練）</h2>
-      <div style="display:flex;gap:8px;align-items:center;margin-top:8px;">
+      <p class="hint" style="margin:8px 0 0;line-height:1.55;">
+        <strong>最簡用法：</strong>只要在「老師名稱」填對目錄裡有的名字（例如「正明」或「正明老師」皆可），其他欄位都可留空，按下方按鈕就會自動從 Enlighten 找較新、較清晰的集來訓練。網址與上傳訓練片都是選填，要用自己的片時再填。
+      </p>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:10px;">
         <button id="btnCrawl" style="margin-top:0;width:auto;padding:8px 14px;background:#334155;" onclick="crawlEnlighten()">更新 Enlighten 老師清單</button>
         <span id="catalogInfo" class="hint">載入中…</span>
       </div>
 
-      <label>從清單選老師（自動找較新的訓練片）</label>
+      <label>從清單選老師（會自動填入下方名稱）</label>
       <select id="enlightenSelect" onchange="onSelectEnlightenTeacher()">
-        <option value="">-- 請選擇 --</option>
+        <option value="">-- 可不選；直接在下方打名字也可以 --</option>
       </select>
 
-      <label>老師名稱</label>
-      <input type="text" id="tName" placeholder="例如：正明老師" />
+      <label>老師名稱（必填；有這欄就能開訓）</label>
+      <input type="text" id="tName" placeholder="例如：正明 或 正明老師" />
+      <div class="hint">名稱須對得上目錄裡的講者。填好後不必再選清單、不必貼網址、也不必上傳影片。</div>
 
-      <label>選填：指定訓練片網址</label>
-      <input type="text" id="tUrl" placeholder="留空＝由新到舊自動試；或貼上集數網址" />
+      <label>選填：指定某一集網址</label>
+      <input type="text" id="tUrl" placeholder="通常留空；系統會由新到舊自動試。要指定某一集再貼網址" />
 
-      <label>或自己上傳訓練片 A</label>
-      <div class="dropzone" id="dzTrainA" data-input="tFile" data-accept="video/">點擊或拖放訓練片到這裡（建議 180–300 秒）</div>
+      <label>選填：自己上傳訓練片 A（有上傳就用這條，不再自動抓目錄）</label>
+      <div class="dropzone" id="dzTrainA" data-input="tFile" data-accept="video/" data-placeholder="點擊或拖放訓練片到這裡（建議 180–300 秒）">點擊或拖放訓練片到這裡（建議 180–300 秒）</div>
       <input type="file" id="tFile" accept="video/*" />
 
       <div class="checkrow">
@@ -137,7 +141,7 @@
         </div>
       </div>
 
-      <button id="btnCreate" onclick="startCreateTeacher()">取樣＋音畫對齊檢查＋訓練參數庫</button>
+      <button id="btnCreate" onclick="startCreateTeacher()">依老師名稱自動取片並訓練參數庫</button>
     </div>
   </div>
 
@@ -298,7 +302,7 @@ async function refreshVersions() {
 
 async function startCreateTeacher() {
   const name = document.getElementById('tName').value.trim();
-  if (!name) return alert('請填老師名稱或從清單選取');
+  if (!name) return alert('請先填「老師名稱」（例如：正明 或 正明老師）。其他欄位可留空，系統會自動從目錄取片訓練。');
   const fd = new FormData();
   fd.append('name', name);
   fd.append('page_url', document.getElementById('tUrl').value);
