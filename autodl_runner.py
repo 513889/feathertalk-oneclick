@@ -235,7 +235,14 @@ def infer_on_autodl(
                 raise FileNotFoundError(f"找不到老師 {teacher_id} 的訓練模型 last.pth")
 
         log_cb("上傳推論載體（已往回格延伸）與 B 音訊至 AutoDL...")
-        for src, dst in ((carrier_ext_mp4, f"{r_job}/carrier.mp4"), (b_wav, f"{r_job}/B.wav")):
+        app_dir = Path(__file__).resolve().parent
+        uploads = (
+            (carrier_ext_mp4, f"{r_job}/carrier.mp4"),
+            (b_wav, f"{r_job}/B.wav"),
+            (app_dir / "mouth_paste.py", f"{r_job}/mouth_paste.py"),
+            (app_dir / "vendor" / "inference_mouth_only.py", f"{r_job}/inference_mouth_only.py"),
+        )
+        for src, dst in uploads:
             r = _sh(SCP_BASE + [str(src), f"adl:{dst}"], timeout=1800)
             if r.returncode != 0:
                 raise RuntimeError(f"上傳 {src.name} 失敗：{r.stderr}")
@@ -256,7 +263,8 @@ ffmpeg -y -loglevel error -i {r_job}/carrier.mp4 -i {r_job}/B.wav \\
   --wav {r_job}/B.wav \\
   --checkpoint {REMOTE_FT}/feather_hubert.pth \\
   --out {r_job}/B_hu.npy
-{REMOTE_PY} inference.py \\
+export FEATHERTALK_DIR={REMOTE_FT}
+{REMOTE_PY} {r_job}/inference_mouth_only.py \\
   --dataset {r_job}/infer_A \\
   --audio_feat {r_job}/B_hu.npy \\
   --audio_wav {r_job}/B.wav \\

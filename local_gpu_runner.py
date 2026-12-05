@@ -33,11 +33,18 @@ def _ascii_work_for(teacher_id: str) -> Path:
     return ASCII_WORK_ROOT / f"{safe}_{digest}"
 
 
-def _run(cmd: list[str], cwd: Path, log_cb: Callable[[str], None], timeout: int = 21600) -> list[str]:
+def _run(
+    cmd: list[str],
+    cwd: Path,
+    log_cb: Callable[[str], None],
+    timeout: int = 21600,
+    env: dict | None = None,
+) -> list[str]:
     """串流 stdout/stderr 到 log，避免長時間訓練黑箱、也避免緩衝區塞滿。回傳全部輸出行。"""
     proc = subprocess.Popen(
         cmd,
         cwd=str(cwd),
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -244,10 +251,13 @@ def infer_local(
     )
 
     raw_c = jdir / "C_raw.mp4"
-    log_cb("本機 GPU：執行 FeatherTalk 對嘴推論...")
+    infer_py = Path(__file__).resolve().parent / "vendor" / "inference_mouth_only.py"
+    log_cb("本機 GPU：執行 FeatherTalk 對嘴推論（只貼嘴巴，領夾與脖子維持原片）...")
+    infer_env = os.environ.copy()
+    infer_env["FEATHERTALK_DIR"] = str(ft_dir)
     _run(
         [
-            py, "inference.py",
+            py, str(infer_py),
             "--dataset", str(infer_dir),
             "--audio_feat", str(b_feat),
             "--audio_wav", str(b_wav),
@@ -258,6 +268,7 @@ def infer_local(
         cwd=ft_dir,
         log_cb=log_cb,
         timeout=7200,
+        env=infer_env,
     )
 
     vf = (
