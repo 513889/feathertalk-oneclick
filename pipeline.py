@@ -26,6 +26,7 @@ from library_versions import (
     resolve_version,
     set_active_version,
 )
+from delivery_store import archive_outputs
 from local_gpu_runner import DEFAULT_FT_DIR, infer_local, train_teacher_local
 from media_utils import (
     build_a_train_and_carrier,
@@ -437,6 +438,53 @@ def create_teacher_from_source(
     return profile
 
 
+def _prepare_infer_carrier(
+    *,
+    src: Path,
+    jdir: Path,
+    log_cb: Callable[[str], None],
+    label: str,
+) -> Path:
+    """長片取最長講者連續段，正規化成 1080p25 無聲載體核心。"""
+    try:
+        runs = detect_speaker_segments(Path(src))
+    except Exception:
+        runs = []
+    prepared = jdir / "infer_carrier_source.mp4"
+    if runs:
+        longest = max(runs, key=lambda r: r[1] - r[0])
+        c0 = float(longest[0] + 1)
+        cdur = min(float(longest[1] - longest[0] - 2), 120.0)
+        normalize_video_1080p25(
+            Path(src), prepared, keep_audio=False, start_sec=c0, duration_sec=max(cdur, 30.0)
+        )
+    else:
+        normalize_video_1080p25(Path(src), prepared, keep_audio=False)
+    log_cb(f"載體已備妥（{label}）：{prepared.name}")
+    return prepared
+
+
+def _make_side_by_side(left: Path, right: Path, out_mp4: Path, log_cb: Callable[[str], None], note: str) -> Path | None:
+    if not (left.exists() and right.exists()):
+        return None
+    log_cb(note)
+    run_cmd(
+        [
+            "ffmpeg", "-v", "error", "-y",
+            "-i", str(left),
+            "-i", str(right),
+            "-filter_complex",
+            "[0:v]scale=960:540,setsar=1[v0];[1:v]scale=960:540,setsar=1[v1];[v0][v1]hstack=inputs=2[v]",
+            "-map", "[v]", "-map", "0:a?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-ar", str(OUTPUT_AUDIO_SR), "-ac", "1", "-b:a", "128k", "-shortest",
+            str(out_mp4),
+        ],
+        timeout=600,
+    )
+    return out_mp4 if out_mp4.exists() else None
+
+
 def run_lipsync_job(
     teacher_id: str,
     b_input_path: Path,
@@ -445,60 +493,73 @@ def run_lipsync_job(
     b_ref_video_path: Path | None = None,
     carrier_mp4: Path | None = None,
     library_version: str | None = None,
+    mode: str = "prod",
+    carrier_source: str = "auto",
+    carrier_page_url: str | None = None,
 ) -> dict[str, Any]:
     """
-    對嘴推論：
-    1) 抽 B 音訊（正式量產為外部音訊；驗證可為集數片段）
-    2) 推論載體：優先使用傳入的正面半身 carrier_mp4；未傳則退回該參數庫版本的訓練驗證用 A_carrier
-    3) 可指定 library_version；預設 active 參數庫
-    4) 輸出 C + 報告
+    對嘴推論（試產／量產）：
+    - mode=trial：量產前驗證；載體可用參數庫 A_carrier、目錄集數 A、或自備片
+    - mode=prod：正式量產；建議自備正面半身載體 + 外部音訊 B
+    - 成片與 C/B（或 C/A）對照片會歸檔到可設定的輸出倉庫（非寫死槽位）
     """
     teacher = load_teacher(teacher_id)
     teacher = migrate_legacy_to_version_if_needed(TEACHERS_DIR / teacher_id, teacher)
     save_teacher(teacher_id, teacher)
     ver = resolve_version(teacher, library_version)
     if (ver.get("status") or teacher.get("status")) != "READY":
-        # active 老師 READY 但指定版本未完成時仍擋
         if ver.get("status") and ver.get("status") != "READY":
             raise RuntimeError(f"參數庫版本 {ver.get('id')} 尚未 READY（{ver.get('status')}）。")
         if teacher.get("status") != "READY":
             raise RuntimeError(f"老師 {teacher['name']} 尚未完成訓練（狀態：{teacher.get('status')}）。")
 
+    mode_key = "trial" if str(mode).lower().startswith("trial") else "prod"
+    src_key = (carrier_source or "auto").strip().lower()
     jdir = JOBS_DIR / job_id
     jdir.mkdir(parents=True, exist_ok=True)
 
-    log_cb("步驟 1/4：抽取 B 音訊（16kHz 單聲道）...")
+    log_cb(f"步驟 1/5：抽取 B 音訊（16kHz 單聲道）…［模式={'試產驗證' if mode_key=='trial' else '正式量產'}］")
     b_wav = jdir / "B_drive_16k.wav"
     b_dur = extract_wav_16k(b_input_path, b_wav)
     if b_dur < 1.0:
         raise ValueError("B 音訊長度異常（不足 1 秒）。")
 
-    if carrier_mp4 and Path(carrier_mp4).exists():
-        log_cb(f"步驟 2/4：使用指定推論載體（量產正面半身）：{carrier_mp4}")
-        # 若給的是長片，先取最長講者連續段當載體核心
-        try:
-            runs = detect_speaker_segments(Path(carrier_mp4))
-        except Exception:
-            runs = []
-        prepared = jdir / "infer_carrier_source.mp4"
-        if runs:
-            longest = max(runs, key=lambda r: r[1] - r[0])
-            c0 = float(longest[0] + 1)
-            cdur = min(float(longest[1] - longest[0] - 2), 120.0)
-            normalize_video_1080p25(
-                Path(carrier_mp4), prepared, keep_audio=False, start_sec=c0, duration_sec=max(cdur, 30.0)
+    carrier_label = ""
+    carrier_src: Path
+    if src_key in ("upload", "provided") or (src_key == "auto" and carrier_mp4 and Path(carrier_mp4).exists()):
+        if not carrier_mp4 or not Path(carrier_mp4).exists():
+            raise ValueError("已選「自己提供載體」，但未上傳影片。")
+        carrier_label = "自備正面半身載體"
+        log_cb(f"步驟 2/5：{carrier_label}")
+        carrier_src = _prepare_infer_carrier(src=Path(carrier_mp4), jdir=jdir, log_cb=log_cb, label=carrier_label)
+    elif src_key == "catalog" or (src_key == "auto" and carrier_page_url):
+        url = (carrier_page_url or "").strip()
+        if not url:
+            # 自動抓這位老師較新一集當試產載體
+            eps = rank_episodes_newest_first(
+                get_teacher_episodes(teacher["name"], auto_crawl=True, log_cb=log_cb),
+                min_series=A_MIN_SERIES,
             )
-            carrier_src = prepared
+            if not eps:
+                raise ValueError(f"老師「{teacher['name']}」目錄沒有可用集數當載體。")
+            url = eps[0]["url"]
+            log_cb(f"步驟 2/5：未指定集數，自動用較新集當試產載體：{url}")
         else:
-            normalize_video_1080p25(Path(carrier_mp4), prepared, keep_audio=False)
-            carrier_src = prepared
-        log_cb(f"載體來源=指定影片；參數庫版本={ver.get('id')}")
+            log_cb(f"步驟 2/5：用目錄集數當試產載體：{url}")
+        raw = jdir / "carrier_catalog_raw.mp4"
+        download_video_1080p(url, raw)
+        carrier_label = f"目錄集數載體（{url}）"
+        carrier_src = _prepare_infer_carrier(src=raw, jdir=jdir, log_cb=log_cb, label=carrier_label)
     else:
-        log_cb(
-            f"步驟 2/4：未指定量產載體，改用參數庫版本 {ver.get('id')} 的驗證用 A_carrier"
-            "（僅驗證流程；量產請另傳正面半身 A）..."
-        )
+        # library / auto fallback
+        carrier_label = f"參數庫驗證載體 A_carrier（版本 {ver.get('id')}）"
+        log_cb(f"步驟 2/5：{carrier_label}")
         carrier_src = Path(ver.get("a_carrier_path") or teacher["a_carrier_path"])
+        if not carrier_src.exists():
+            raise FileNotFoundError(f"找不到參數庫驗證載體：{carrier_src}")
+
+    if mode_key == "prod" and src_key in ("library", "catalog"):
+        log_cb("提醒：正式量產仍建議改用自備正面半身載體；本次依你的選擇繼續。")
 
     carrier_ext = jdir / "A_carrier_extended_1080p25.mp4"
     ext_info = build_pingpong_carrier(carrier_src, target_sec=b_dur, out_mp4=carrier_ext)
@@ -506,7 +567,7 @@ def run_lipsync_job(
     out_c = jdir / "C_1080p25.mp4"
     local_ckpt = Path(ver.get("local_ckpt_path") or teacher.get("local_ckpt_path") or "")
     if _use_local_gpu():
-        log_cb("步驟 3/4：本機 GPU FeatherTalk 推論（1080p 25格）...")
+        log_cb("步驟 3/5：本機 GPU FeatherTalk 推論（1080p 25格）...")
         if not local_ckpt.exists():
             raise FileNotFoundError(f"找不到參數庫權重：{local_ckpt}")
         infer_local(
@@ -518,7 +579,7 @@ def run_lipsync_job(
             teacher_id=teacher_id,
         )
     else:
-        log_cb("步驟 3/4：AutoDL FeatherTalk 推論...")
+        log_cb("步驟 3/5：AutoDL FeatherTalk 推論...")
         infer_on_autodl(
             teacher_id=teacher_id,
             job_id=job_id,
@@ -531,13 +592,13 @@ def run_lipsync_job(
             auto_poweroff=True,
         )
 
-    log_cb("步驟 4/4：計算量化指標並產出文字報告...")
+    log_cb("步驟 4/5：計算量化指標、合成對照片...")
     report_txt = jdir / "report.txt"
     metrics_json = jdir / "metrics.json"
     b_ref_norm = None
-    if b_ref_video_path and b_ref_video_path.exists():
+    if b_ref_video_path and Path(b_ref_video_path).exists():
         b_ref_norm = jdir / "B_ref_1080p25.mp4"
-        normalize_video_1080p25(b_ref_video_path, b_ref_norm, keep_audio=False, start_sec=0.0, duration_sec=b_dur)
+        normalize_video_1080p25(Path(b_ref_video_path), b_ref_norm, keep_audio=False, start_sec=0.0, duration_sec=b_dur)
 
     metrics = evaluate_output_and_write_report(
         c_mp4=out_c,
@@ -548,17 +609,58 @@ def run_lipsync_job(
         used_pingpong=ext_info["used_pingpong"],
         b_ref_mp4=b_ref_norm,
     )
+
+    side_b = None
+    side_a = None
+    if b_ref_norm and b_ref_norm.exists():
+        side_b = _make_side_by_side(
+            out_c, b_ref_norm, jdir / "C_vs_B_side.mp4", log_cb,
+            "合成左右並排 C_vs_B（左=成片C，右=對照B畫面）...",
+        )
+    # 試產時再做 C vs 載體 A，方便看嘴型貼得準不準
+    if mode_key == "trial" and carrier_ext.exists():
+        side_a = _make_side_by_side(
+            out_c, carrier_ext, jdir / "C_vs_A_side.mp4", log_cb,
+            "合成左右並排 C_vs_A（左=成片C，右=載體A）...",
+        )
+
+    log_cb("步驟 5/5：歸檔到輸出倉庫（C 與對照片）...")
+    archived = archive_outputs(
+        mode=mode_key,
+        teacher_name=teacher["name"],
+        job_id=job_id,
+        files={
+            "C": out_c,
+            "C_vs_B": side_b,
+            "C_vs_A": side_a,
+            "report": report_txt,
+            "metrics": metrics_json,
+        },
+        meta={
+            "library_version": ver.get("id"),
+            "carrier_source": src_key,
+            "carrier_label": carrier_label,
+            "carrier_page_url": carrier_page_url,
+            "mode": mode_key,
+        },
+    )
+    log_cb(f"已歸檔：{archived.get('folder')}")
     log_cb("全部完成！")
     return {
         "job_id": job_id,
         "teacher": teacher["name"],
+        "mode": mode_key,
         "library_version": ver.get("id"),
-        "carrier_mode": "provided" if carrier_mp4 else "train_a_carrier",
+        "carrier_mode": src_key if src_key != "auto" else ("upload" if carrier_mp4 else ("catalog" if carrier_page_url else "library")),
+        "carrier_label": carrier_label,
         "output_video": str(out_c),
+        "side_video": str(side_b) if side_b else None,
+        "side_video_a": str(side_a) if side_a else None,
         "report_txt": str(report_txt),
         "metrics_json": str(metrics_json),
         "metrics": metrics,
         "report_text": report_txt.read_text(encoding="utf-8"),
+        "delivery": archived,
     }
 
 
@@ -655,28 +757,14 @@ def run_full_auto(
         b_ref_video_path=b_clip,
         carrier_mp4=carrier_mp4,
         library_version=library_version or prof.get("active_version"),
+        mode="trial",
+        carrier_source="upload" if carrier_mp4 else "library",
     )
 
-    side_mp4 = jdir / "C_vs_B_side.mp4"
-    out_c = Path(result["output_video"])
-    b_ref = jdir / "B_ref_1080p25.mp4"
-    if out_c.exists() and b_ref.exists():
-        log_cb("自動合成左右並排對照影片 C_vs_B_side.mp4（左=生成C，右=原片B）...")
-        run_cmd(
-            [
-                "ffmpeg", "-v", "error", "-y",
-                "-i", str(out_c),
-                "-i", str(b_ref),
-                "-filter_complex", "[0:v]scale=960:540[v0];[1:v]scale=960:540[v1];[v0][v1]hstack=inputs=2[v]",
-                "-map", "[v]", "-map", "0:a?",
-                "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-ar", str(OUTPUT_AUDIO_SR), "-ac", "1", "-b:a", "128k", "-shortest",
-                str(side_mp4),
-            ],
-            timeout=600,
-        )
-        result["side_video"] = str(side_mp4)
-
-    log_cb(f"一條龍完成：老師={name}，A={a_url}，B(驗證)={b_url_used}，成片={result['output_video']}，並排={side_mp4}")
+    log_cb(
+        f"一條龍完成：老師={name}，A={a_url}，B(驗證)={b_url_used}，"
+        f"成片={result['output_video']}，並排={result.get('side_video')}，"
+        f"倉庫={((result.get('delivery') or {}).get('folder'))}"
+    )
     return {"teacher": prof, "a_url": a_url, "b_url": b_url_used, "job": result}
 

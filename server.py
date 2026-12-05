@@ -20,6 +20,7 @@ from enlighten_crawler import (
     get_teacher_episodes,
     load_enlighten_catalog,
 )
+from delivery_store import get_delivery_root, set_delivery_root, suggest_delivery_roots
 from library_versions import list_versions, set_active_version
 from pipeline import (
     APP_ROOT,
@@ -92,6 +93,34 @@ def get_rules() -> dict[str, Any]:
         "a_visual_sat_min": rules.A_VISUAL_SAT_MIN,
         "allow_old_a_env": rules.ALLOW_OLD_A,
         "output_audio_sr": rules.OUTPUT_AUDIO_SR,
+        "delivery_root": str(get_delivery_root()),
+        "github_syncs_libraries": False,
+    }
+
+
+@app.get("/api/settings/delivery")
+def api_get_delivery() -> dict[str, Any]:
+    root = get_delivery_root()
+    return {
+        "delivery_root": str(root),
+        "trial_dir": str(root / "trial"),
+        "prod_dir": str(root / "prod"),
+        "note": "倉庫路徑可改；不要假設一定是 D:。可用環境變數 FT_DELIVERY_ROOT 或下方 API 設定。",
+        "suggestions": suggest_delivery_roots(),
+    }
+
+
+@app.post("/api/settings/delivery")
+async def api_set_delivery(path: str = Form(...)) -> dict[str, Any]:
+    try:
+        root = set_delivery_root(path)
+    except Exception as e:
+        raise HTTPException(400, str(e)) from e
+    return {
+        "status": "OK",
+        "delivery_root": str(root),
+        "trial_dir": str(root / "trial"),
+        "prod_dir": str(root / "prod"),
     }
 
 
@@ -220,6 +249,9 @@ async def api_infer(
     b_ref_video: UploadFile | None = File(None),
     carrier_video: UploadFile | None = File(None),
     library_version: str = Form(""),
+    mode: str = Form("prod"),
+    carrier_source: str = Form("auto"),
+    carrier_page_url: str = Form(""),
 ) -> dict[str, Any]:
     jid = f"infer_{uuid.uuid4().hex[:10]}"
     j_up = UPLOADS_DIR / jid
@@ -241,7 +273,17 @@ async def api_infer(
         with carrier_path.open("wb") as f:
             shutil.copyfileobj(carrier_video.file, f)
 
-    _job_update(jid, type="infer", status="RUNNING", teacher_id=teacher_id, logs=[])
+    mode_key = "trial" if mode.strip().lower().startswith("trial") else "prod"
+    src_key = (carrier_source or "auto").strip().lower()
+    _job_update(
+        jid,
+        type="infer",
+        status="RUNNING",
+        teacher_id=teacher_id,
+        mode=mode_key,
+        carrier_source=src_key,
+        logs=[],
+    )
 
     def _worker() -> None:
         try:
@@ -253,6 +295,9 @@ async def api_infer(
                 b_ref_video_path=b_ref_path,
                 carrier_mp4=carrier_path,
                 library_version=library_version.strip() or None,
+                mode=mode_key,
+                carrier_source=src_key,
+                carrier_page_url=carrier_page_url.strip() or None,
             )
             _job_update(jid, status="DONE", result=res)
         except Exception as e:
@@ -260,7 +305,7 @@ async def api_infer(
             _job_update(jid, status="ERROR", error=str(e), traceback=traceback.format_exc())
 
     threading.Thread(target=_worker, daemon=True).start()
-    return {"job_id": jid, "status": "RUNNING"}
+    return {"job_id": jid, "status": "RUNNING", "mode": mode_key}
 
 
 @app.get("/api/jobs/{job_id}")

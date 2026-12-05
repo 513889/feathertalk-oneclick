@@ -5,11 +5,16 @@ __pycache__/
 *.err
 uploads/
 jobs/
+delivery/
+local_settings.json
 teachers/*/source_raw.mp4
 teachers/*/A_train.mp4
 teachers/*/A_carrier.mp4
 teachers/*/ckpt/*.pth
+teachers/*/versions/**
 *.zip
 autodl_auth.json
 last_instance.json
 sshcfg
+_tmp_*.ps1
+*.err.log

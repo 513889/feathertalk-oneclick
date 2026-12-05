@@ -48,6 +48,15 @@
     .actions a {
       color:#93c5fd; text-decoration:none; border:1px solid var(--line); padding:8px 14px; border-radius:8px; font-size:14px;
     }
+    .seg { display:flex; gap:8px; margin-top:8px; flex-wrap:wrap; }
+    .seg label.opt {
+      display:flex; align-items:center; gap:6px; margin:0; padding:8px 10px; border:1px solid var(--line);
+      border-radius:8px; background:#0f172a; color:#e2e8f0; font-size:13px; cursor:pointer;
+    }
+    .seg label.opt input { width:auto; margin:0; }
+    .pathbox { display:flex; gap:8px; align-items:center; margin-top:6px; }
+    .pathbox input { flex:1; }
+    .pathbox button { width:auto; margin:0; padding:10px 12px; background:#334155; font-size:13px; }
   </style>
 </head>
 <body>
@@ -55,40 +64,69 @@
   <h1>FeatherTalk 一鍵量產管線</h1>
   <div class="sub">
     先用「訓練片 A」練出這位老師的<strong>參數庫</strong>（可留多套，不互相覆蓋）。
-    量產時再另給「正面半身載體片」+「外部音訊 B」生成成片 C。
-    驗證流程可暫時用目錄裡的音訊當 B。
+    成片分兩種：<strong>試產驗證 C</strong>（量產前用集數／參數庫載體再驗一次）與<strong>正式量產 C</strong>（自備正面半身載體＋外部音訊 B）。
   </div>
   <div class="rules-bar" id="rulesBar"></div>
   <div class="note" id="helpNote">
-    <div><strong>自己上傳訓練片 A：</strong>至少 120 秒；建議 180–300 秒、1080p、有聲音、嘴型與聲音對得準。上傳片同樣會過清晰度／飽和度檢查（過糊仍會拒，除非勾「允許舊片」）。</div>
-    <div style="margin-top:6px;"><strong>自動從目錄取片：</strong>右側只要填對「老師名稱」（「正明」或「正明老師」皆可），不必貼網址、也不必上傳 A，按訓練鈕就會自動抓片。系統優先較新、較清晰的集，固定湊約 180 秒講者片段。</div>
-    <div style="margin-top:6px;"><strong>目錄集數：</strong>一位老師上百集是正常的（跨多年多系列加總，網址不重複）。下拉顯示的是「這位老師在 Enlighten 上的全部集數」，不是這次一次全下載。</div>
+    <div><strong>GitHub 同步什麼？</strong>只同步程式／網頁規則。已練好的參數庫權重與影片<strong>不會</strong>進 GitHub（檔太大）；它們留在本機 <code>teachers/</code>，換機器要另外拷貝或備份。</div>
+    <div style="margin-top:6px;"><strong>輸出倉庫：</strong>成片 C、C/B 對照、C/A 對照會歸檔到可設定的倉庫路徑（預設在安裝目錄下的 <code>delivery/</code>），<strong>不寫死 D: 或 C:</strong>；可依哪顆硬碟空間大自行改。</div>
+    <div style="margin-top:6px;"><strong>自動從目錄取片訓練：</strong>右側只要填對「老師名稱」（「正明」或「正明老師」皆可），不必貼網址、也不必上傳 A。</div>
   </div>
 
   <div class="grid">
     <div class="card">
-      <h2>1. 用參數庫生成成片 C</h2>
+      <h2>1. 生成成片 C（試產／量產）</h2>
+
+      <label>這次要做哪一種 C？</label>
+      <div class="seg" id="modeSeg">
+        <label class="opt"><input type="radio" name="inferMode" value="trial" onchange="onInferModeChange()" /> 試產驗證 C（量產前再驗）</label>
+        <label class="opt"><input type="radio" name="inferMode" value="prod" checked onchange="onInferModeChange()" /> 正式量產 C</label>
+      </div>
+      <div class="hint" id="modeHint">正式量產：請自備正面半身載體＋外部音訊 B。</div>
+
       <label>老師</label>
       <select id="teacherSelect"></select>
       <div id="teacherInfo" class="hint"></div>
 
       <label>這次要用的參數庫</label>
       <select id="versionSelect"></select>
-      <div class="hint">這裡選的就是「這次推論」實際使用的參數庫。若同一位老師有多套，可在此切換；不必再按別的按鈕。</div>
+      <div class="hint">選到哪套，推論就用哪套。</div>
+
+      <label>載體 A 從哪來？</label>
+      <div class="seg">
+        <label class="opt"><input type="radio" name="carrierSrc" value="upload" checked onchange="onCarrierSrcChange()" /> 自己提供正面半身片</label>
+        <label class="opt"><input type="radio" name="carrierSrc" value="library" onchange="onCarrierSrcChange()" /> 參數庫內驗證載體</label>
+        <label class="opt"><input type="radio" name="carrierSrc" value="catalog" onchange="onCarrierSrcChange()" /> 目錄集數當載體（試產常用）</label>
+      </div>
+
+      <div id="carrierUploadBlock">
+        <label>自己提供的載體片</label>
+        <div class="dropzone" id="dzCarrier" data-input="carrierVideo" data-accept="video/" data-placeholder="點擊或拖放正面半身影片到這裡">點擊或拖放正面半身影片到這裡</div>
+        <input type="file" id="carrierVideo" accept="video/*" />
+      </div>
+      <div id="carrierCatalogBlock" style="display:none;">
+        <label>集數網址（可留空＝自動抓這位老師較新一集）</label>
+        <input type="text" id="carrierUrl" placeholder="留空自動選；或貼 Enlighten 集數網址" />
+      </div>
+      <div id="carrierLibraryHint" class="hint" style="display:none;">會用該參數庫訓練時留下的驗證載體 A_carrier。</div>
 
       <label>音訊 B（必填）</label>
-      <div class="dropzone" id="dzBAudio" data-input="bAudio" data-accept="audio/,video/">點擊或拖放音訊／含聲音的影片到這裡</div>
+      <div class="dropzone" id="dzBAudio" data-input="bAudio" data-accept="audio/,video/" data-placeholder="點擊或拖放音訊／含聲音的影片到這裡">點擊或拖放音訊／含聲音的影片到這裡</div>
       <input type="file" id="bAudio" accept="audio/*,video/*" />
-      <div class="hint">量產請用外部全新音訊。模型只讀聲音，不看 B 的畫面。</div>
+      <div class="hint">模型只讀聲音。量產請用外部全新音訊；試產也可用含聲音的集數片段。</div>
 
-      <label>量產用正面半身載體片（建議填）</label>
-      <div class="dropzone" id="dzCarrier" data-input="carrierVideo" data-accept="video/">點擊或拖放正面半身影片到這裡</div>
-      <input type="file" id="carrierVideo" accept="video/*" />
-      <div class="hint">這是推論時嘴巴要貼上去的那條畫面。可與訓練片不同（字幕／標題也會不同）。若不傳，系統暫用該參數庫裡的驗證載體片。</div>
-
-      <label>選填：B 的畫面（只做對照，不進模型）</label>
-      <div class="dropzone" id="dzBRef" data-input="bRefVideo" data-accept="video/">點擊或拖放對照影片到這裡</div>
+      <label>選填：B 的畫面（做 C/B 左右對照，不進模型）</label>
+      <div class="dropzone" id="dzBRef" data-input="bRefVideo" data-accept="video/" data-placeholder="點擊或拖放對照影片到這裡">點擊或拖放對照影片到這裡</div>
       <input type="file" id="bRefVideo" accept="video/*" />
+      <div class="hint">有提供就會產出 C_vs_B。試產另會自動產出 C_vs_A（對載體）。</div>
+
+      <label>輸出倉庫路徑（成片／對照片歸檔處）</label>
+      <div class="pathbox">
+        <input type="text" id="deliveryRoot" placeholder="載入中…" />
+        <button type="button" onclick="saveDeliveryRoot()">儲存路徑</button>
+      </div>
+      <div class="hint" id="deliveryHint">預設在程式目錄下的 delivery/；可改到空間較大的槽位。不會寫死 D:。</div>
+      <div class="hint" id="deliverySuggest"></div>
 
       <button id="btnInfer" onclick="startInfer()">開始生成成片 C（1080p 25格）</button>
     </div>
@@ -170,11 +208,69 @@ async function init() {
     `訓練片建議 ${r.a_train_recommended_sec}–${r.a_train_max_sec} 秒（最低 ${r.a_train_min_sec} 秒）`,
     `取片偏好：較新系列（參考門檻 ${r.a_min_series || 'a20'}；若這位老師沒有更新系列，會改用其現有最新集並警示）`,
     `畫質門檻：套在「這次拿來訓練的那條 A」（目錄下載或自己上傳都算）；過糊／過淡會拒，可勾「允許舊片」仍練`,
-    `音畫對齊檢查：嘴型開合要跟聲音起伏對得上（對不齊就換集，避免練歪）`
+    `音畫對齊檢查：嘴型開合要跟聲音起伏對得上（對不齊就換集，避免練歪）`,
+    `參數庫不進 GitHub：權重／影片留本機 teachers/`
   ].map(s => `<span class="pill">${s}</span>`).join('');
   setupDropzones();
+  onInferModeChange();
+  onCarrierSrcChange();
+  await refreshDelivery();
   await refreshTeachers();
   await refreshEnlightenCatalog();
+}
+
+function selectedRadio(name) {
+  const el = document.querySelector(`input[name="${name}"]:checked`);
+  return el ? el.value : '';
+}
+
+function onInferModeChange() {
+  const mode = selectedRadio('inferMode');
+  const hint = document.getElementById('modeHint');
+  if (mode === 'trial') {
+    hint.textContent = '試產驗證：量產前再驗對嘴。載體可用「目錄集數」或「參數庫驗證載體」；也會產出對照片歸檔。';
+    // 試產預設改成目錄集數較直覺
+    const cat = document.querySelector('input[name="carrierSrc"][value="catalog"]');
+    if (cat) cat.checked = true;
+  } else {
+    hint.textContent = '正式量產：請自備正面半身載體＋外部音訊 B；成片進 prod 倉庫。';
+    const up = document.querySelector('input[name="carrierSrc"][value="upload"]');
+    if (up) up.checked = true;
+  }
+  onCarrierSrcChange();
+}
+
+function onCarrierSrcChange() {
+  const src = selectedRadio('carrierSrc');
+  document.getElementById('carrierUploadBlock').style.display = src === 'upload' ? 'block' : 'none';
+  document.getElementById('carrierCatalogBlock').style.display = src === 'catalog' ? 'block' : 'none';
+  document.getElementById('carrierLibraryHint').style.display = src === 'library' ? 'block' : 'none';
+}
+
+async function refreshDelivery() {
+  try {
+    const d = await fetch('/api/settings/delivery').then(x => x.json());
+    document.getElementById('deliveryRoot').value = d.delivery_root || '';
+    document.getElementById('deliveryHint').textContent =
+      `目前倉庫：${d.delivery_root}（試產→trial／量產→prod）。可用環境變數 FT_DELIVERY_ROOT 覆寫。`;
+    const sug = (d.suggestions || []).slice(0, 4).map(s =>
+      `${s.suggested_path}（剩餘約 ${s.free_gb} GB）`
+    ).join(' ｜ ');
+    document.getElementById('deliverySuggest').textContent = sug ? `空間參考：${sug}` : '';
+  } catch (e) {
+    document.getElementById('deliveryHint').textContent = '讀取倉庫設定失敗：' + e;
+  }
+}
+
+async function saveDeliveryRoot() {
+  const path = document.getElementById('deliveryRoot').value.trim();
+  if (!path) return alert('請填倉庫路徑');
+  const fd = new FormData();
+  fd.append('path', path);
+  const res = await fetch('/api/settings/delivery', { method:'POST', body:fd }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  alert('已儲存倉庫路徑：' + res.delivery_root);
+  await refreshDelivery();
 }
 
 function setupDropzones() {
@@ -321,20 +417,29 @@ async function startCreateTeacher() {
 async function startInfer() {
   const tid = document.getElementById('teacherSelect').value;
   const bf = document.getElementById('bAudio').files[0];
+  const mode = selectedRadio('inferMode') || 'prod';
+  const carrierSrc = selectedRadio('carrierSrc') || 'upload';
   if (!tid) return alert('請先選擇老師');
   if (!bf) return alert('請提供音訊 B（可拖放）');
+  if (carrierSrc === 'upload' && !document.getElementById('carrierVideo').files[0]) {
+    return alert(mode === 'prod' ? '正式量產請上傳自己的正面半身載體片。' : '你選了「自己提供載體」，請上傳影片；或改選目錄集數／參數庫載體。');
+  }
   const fd = new FormData();
   fd.append('teacher_id', tid);
   fd.append('b_audio', bf);
+  fd.append('mode', mode);
+  fd.append('carrier_source', carrierSrc);
   const vid = document.getElementById('versionSelect').value;
   if (vid) fd.append('library_version', vid);
   const carrier = document.getElementById('carrierVideo').files[0];
   if (carrier) fd.append('carrier_video', carrier);
+  const curl = document.getElementById('carrierUrl').value.trim();
+  if (curl) fd.append('carrier_page_url', curl);
   const ref = document.getElementById('bRefVideo').files[0];
   if (ref) fd.append('b_ref_video', ref);
   const res = await fetch('/api/jobs/infer', { method:'POST', body:fd }).then(x => x.json());
   if (res.detail) return alert(res.detail);
-  watchJob(res.job_id, '生成成片 C');
+  watchJob(res.job_id, mode === 'trial' ? '試產驗證 C' : '正式量產 C');
 }
 
 function watchJob(jid, label) {
@@ -358,16 +463,26 @@ function watchJob(jid, label) {
 
 function renderResult(jid, res) {
   const m = res.metrics || {};
+  const deliv = res.delivery || {};
+  const carrierLabel = {
+    upload: '自己提供的正面半身片',
+    library: '參數庫驗證載體',
+    catalog: '目錄集數載體',
+    provided: '自己提供的正面半身片',
+    train_a_carrier: '參數庫驗證載體',
+  }[res.carrier_mode] || (res.carrier_label || res.carrier_mode || '-');
   document.getElementById('resultArea').style.display = 'block';
   const cards = [
+    ['類型', res.mode === 'trial' ? '試產驗證 C' : '正式量產 C', 'ok'],
     ['綜合判定', m.verdict, m.verdict === '通過' ? 'ok' : 'warn'],
     ['畫質規格', `${m.resolution} / ${m.fps}fps`, m.spec_1080p25_ok ? 'ok' : 'err'],
     ['使用參數庫', res.library_version || '（單一套）', 'ok'],
-    ['載體來源', res.carrier_mode === 'provided' ? '你上傳的正面半身片' : '參數庫內驗證載體片', 'ok'],
-    ['嘴型與聲音是否對得上', `${m.corr_C_vs_audio}（差 ${m.lag_C_vs_audio_frames} 格）`, 'ok'],
+    ['載體來源', carrierLabel, 'ok'],
+    ['嘴型與聲音', `${m.corr_C_vs_audio}（差 ${m.lag_C_vs_audio_frames} 格）`, 'ok'],
+    ['倉庫資料夾', deliv.folder || '（未歸檔）', deliv.folder ? 'ok' : 'warn'],
   ];
   document.getElementById('metricsGrid').innerHTML = cards.map(
-    ([k,v,c]) => `<div class="mcard"><div class="k">${k}</div><div class="v ${c}">${v}</div></div>`
+    ([k,v,c]) => `<div class="mcard"><div class="k">${k}</div><div class="v ${c}" style="font-size:14px;word-break:break-all;">${v}</div></div>`
   ).join('');
   document.getElementById('reportText').textContent = res.report_text || '';
   document.getElementById('resultLinks').innerHTML = `
