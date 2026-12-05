@@ -136,6 +136,39 @@ def create_teacher_from_source(
     tdir = TEACHERS_DIR / tid
     tdir.mkdir(parents=True, exist_ok=True)
 
+    # 斷線續跑：若老師已切好 A_train/A_carrier，略過重新下載，直接接續／完成訓練
+    prof_path = tdir / "profile.json"
+    if auto_train and uploaded_a_path is None and prof_path.exists():
+        try:
+            existing = json.loads(prof_path.read_text(encoding="utf-8"))
+            a_train_mp4 = Path(existing.get("a_train_path") or "")
+            a_carrier_mp4 = Path(existing.get("a_carrier_path") or "")
+            local_ckpt = Path(existing.get("local_ckpt_path") or (tdir / "ckpt" / "last.pth"))
+            if a_train_mp4.exists() and a_carrier_mp4.exists():
+                log_cb(f"偵測到老師「{name}」已備妥 A_train/A_carrier，略過重新取樣，直接接續訓練...")
+                if _use_local_gpu():
+                    train_teacher_local(
+                        teacher_id=tid,
+                        a_train_mp4=a_train_mp4,
+                        local_ckpt_dst=local_ckpt,
+                        log_cb=log_cb,
+                    )
+                else:
+                    train_teacher_on_autodl(
+                        teacher_id=tid,
+                        a_train_mp4=a_train_mp4,
+                        local_ckpt_dst=local_ckpt,
+                        log_cb=log_cb,
+                        auto_poweroff=True,
+                    )
+                existing["status"] = "READY"
+                existing["resumed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+                save_teacher(tid, existing)
+                log_cb(f"老師「{name}」訓練接續完成！")
+                return existing
+        except Exception as e:
+            log_cb(f"接續既有老師資料失敗（改走完整建庫流程）：{e}")
+
     urls = [u.strip() for u in (page_urls or []) if u and u.strip()]
     if page_url and page_url.strip() and page_url.strip() not in urls:
         urls.insert(0, page_url.strip())

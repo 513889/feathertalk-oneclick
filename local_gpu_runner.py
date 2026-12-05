@@ -129,25 +129,56 @@ def train_teacher_local(
     else:
         log_cb(f"本機 GPU：沿用既有前處理結果（{n_imgs} 影格）。")
 
-    if not local_ckpt_dst.exists():
-        log_cb(f"本機 GPU：開始 FeatherTalk 訓練（{FT_EPOCHS} 輪，batch={FT_BATCH_SIZE}，mouth_w={FT_MOUTH_WEIGHT}）...")
-        _run(
-            [
-                py,
-                "train.py",
-                "--dataset_dir", str(train_dir),
-                "--save_dir", str(ckpt_dir),
-                "--model", "feathertalk",
-                "--epochs", str(FT_EPOCHS),
-                "--batchsize", str(FT_BATCH_SIZE),
-                "--save_every", str(FT_SAVE_EVERY),
-                "--mouth_weight", str(FT_MOUTH_WEIGHT),
-                "--temporal_mouth_weight", str(FT_TEMPORAL_MOUTH_WEIGHT),
-            ],
-            cwd=ft_dir,
-            log_cb=log_cb,
-            timeout=28800,
-        )
+    def _ckpt_epoch(path: Path) -> int | None:
+        try:
+            import torch
+
+            try:
+                d = torch.load(str(path), map_location="cpu", weights_only=False)
+            except TypeError:
+                d = torch.load(str(path), map_location="cpu")
+            if isinstance(d, dict) and "epoch" in d:
+                return int(d["epoch"])
+        except Exception:
+            return None
+        return None
+
+    need_train = True
+    resume_path = ""
+    if local_ckpt_dst.exists():
+        ep = _ckpt_epoch(local_ckpt_dst)
+        # train.py 存的 epoch 為 0-based；完成 200 輪時最後寫入 epoch=199
+        if ep is not None and ep >= FT_EPOCHS - 1:
+            need_train = False
+            log_cb(f"本機 GPU：既有權重已達標（checkpoint epoch={ep}，目標 {FT_EPOCHS} 輪），略過訓練。")
+        elif ep is not None:
+            need_train = True
+            resume_path = str(local_ckpt_dst)
+            log_cb(f"本機 GPU：從 checkpoint epoch={ep} 接續訓練至 {FT_EPOCHS} 輪...")
+        else:
+            # 無法讀 epoch：視為未完成，接續訓練
+            need_train = True
+            resume_path = str(local_ckpt_dst)
+            log_cb("本機 GPU：既有 last.pth 無 epoch 資訊，嘗試 --resume 接續訓練...")
+
+    if need_train:
+        cmd = [
+            py,
+            "train.py",
+            "--dataset_dir", str(train_dir),
+            "--save_dir", str(ckpt_dir),
+            "--model", "feathertalk",
+            "--epochs", str(FT_EPOCHS),
+            "--batchsize", str(FT_BATCH_SIZE),
+            "--save_every", str(FT_SAVE_EVERY),
+            "--mouth_weight", str(FT_MOUTH_WEIGHT),
+            "--temporal_mouth_weight", str(FT_TEMPORAL_MOUTH_WEIGHT),
+        ]
+        if resume_path:
+            cmd.extend(["--resume", resume_path])
+        else:
+            log_cb(f"本機 GPU：開始 FeatherTalk 訓練（{FT_EPOCHS} 輪，batch={FT_BATCH_SIZE}，mouth_w={FT_MOUTH_WEIGHT}）...")
+        _run(cmd, cwd=ft_dir, log_cb=log_cb, timeout=28800)
         for p in ckpt_dir.glob("*.pth"):
             if p.name != "last.pth":
                 p.unlink(missing_ok=True)
