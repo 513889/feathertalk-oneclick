@@ -2,6 +2,7 @@
 """FeatherTalk 一鍵量產管線：老師數據庫管理 + 網頁鏈接自動建庫 + 一鍵對嘴推論。"""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import random
@@ -417,9 +418,8 @@ def run_full_auto(
     if not b_pool:
         raise ValueError(f"老師「{name}」目錄中沒有其他集可作為 B（不可與 A 同集）。")
 
-    # job 目錄名避免中文，以免後續 OpenCV／第三方工具踩路徑
-    import hashlib as _hashlib
-    job_tag = _hashlib.sha1(tid.encode("utf-8")).hexdigest()[:10]
+    # job 目錄名避免中文：Windows OpenCV 無法可靠讀取含非 ASCII 的路徑
+    job_tag = hashlib.sha1(tid.encode("utf-8")).hexdigest()[:10]
     job_id = f"auto_{job_tag}_{time.strftime('%Y%m%d_%H%M%S')}"
     jdir = JOBS_DIR / job_id
     jdir.mkdir(parents=True, exist_ok=True)
