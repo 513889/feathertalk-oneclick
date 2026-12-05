@@ -14,10 +14,15 @@
     .rules-bar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
     .pill { background:#0b1220; border:1px solid var(--line); padding:6px 12px; border-radius:999px; font-size:13px; color:#cbd5e1; }
     .note { background:#0b1220; border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:20px; font-size:13px; color:#cbd5e1; line-height:1.55; }
-    .grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; }
+    .grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; align-items:stretch; }
     @media (max-width:860px){ .grid { grid-template-columns:1fr; } }
-    .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
+    .card {
+      background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px;
+      height:100%; display:flex; flex-direction:column;
+    }
     .card h2 { margin:0 0 14px; font-size:18px; }
+    .card-body { flex:1 1 auto; }
+    .card-foot { margin-top:auto; padding-top:8px; }
     label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
     .hint { font-size:12px; color:#64748b; margin-top:4px; line-height:1.45; }
     input[type=text], select {
@@ -84,6 +89,7 @@
 
   <div class="grid">
     <div class="card">
+      <div class="card-body">
       <h2>1. 生成成片 C（試產／量產）</h2>
 
       <label>這次要做哪一種 C？</label>
@@ -136,11 +142,14 @@
       </div>
       <div class="hint" id="deliveryHint">預設在程式目錄下的 delivery/；可改到空間較大的槽位。不會寫死 D:。</div>
       <div class="hint" id="deliverySuggest"></div>
-
+      </div>
+      <div class="card-foot">
       <button id="btnInfer" onclick="startInfer()">開始生成成片 C（1080p 25格）</button>
+      </div>
     </div>
 
     <div class="card">
+      <div class="card-body">
       <h2>2. 建立／追加參數庫（訓練）</h2>
       <p class="hint" style="margin:8px 0 0;line-height:1.55;">
         <strong>最簡用法：</strong>只要在「老師名稱」填對目錄裡有的名字（例如「正明」或「正明老師」皆可），其他欄位都可留空，按下方按鈕就會自動從 Enlighten 找較新、較清晰的集來訓練。網址與上傳訓練片都是選填，要用自己的片時再填。
@@ -188,8 +197,11 @@
         </div>
       </div>
 
+      </div>
+      <div class="card-foot">
       <button id="btnCreate" onclick="startCreateTeacher()">開始訓練參數庫</button>
       <div class="hint" style="margin-top:8px;">有上傳訓練片 A → 用你的片；沒上傳 → 依老師名稱自動從目錄取片。兩種都按這個按鈕。</div>
+      </div>
     </div>
   </div>
 
