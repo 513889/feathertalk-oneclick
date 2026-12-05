@@ -774,6 +774,29 @@ def check_sync_gate_with_auto_resync(
     }, mp4_path
 
 
+def _qc_item(
+    *,
+    id: str,
+    name: str,
+    value: str,
+    meaning: str,
+    threshold: str,
+    status: str,
+    weight: int,
+    score: float,
+) -> dict[str, Any]:
+    return {
+        "id": id,
+        "name": name,
+        "value": value,
+        "meaning": meaning,
+        "threshold": threshold,
+        "status": status,  # pass | warn | fail | info
+        "weight": weight,
+        "score": round(float(score), 1),
+    }
+
+
 def evaluate_output_and_write_report(
     c_mp4: Path,
     b_wav: Path,
@@ -782,13 +805,157 @@ def evaluate_output_and_write_report(
     teacher_name: str,
     used_pingpong: bool,
     b_ref_mp4: Path | None = None,
+    report_md: Path | None = None,
 ) -> dict[str, Any]:
-    """計算成片 C 的量化指標並產出 JSON 與繁體中文人話文字報告。"""
+    """計算成片 C 的品管計分卡，並產出 JSON／TXT／MD（含各參數意義）。"""
     c_info = ffprobe_info(c_mp4)
     op_c, det_c = _read_mouth_opening(c_mp4)
     env = _audio_envelope_25fps(b_wav)
     c_aud_corr, c_aud_lag, c_aud_lag0 = _best_lag_corr(op_c, env, max_lag=25)
     c_range = round(float(np.percentile(op_c, 95) - np.percentile(op_c, 5)), 4)
+
+    spec_ok = (
+        c_info["width"] == TARGET_WIDTH
+        and c_info["height"] == TARGET_HEIGHT
+        and abs(c_info["fps"] - TARGET_FPS) < 0.2
+    )
+    face_ok = det_c >= 0.95
+    sync_ok = c_aud_corr >= SYNC_MIN_CORR
+    lag_ok = abs(c_aud_lag) <= SYNC_MAX_ABS_LAG_FRAMES
+    hard_pass = bool(spec_ok and face_ok and sync_ok and lag_ok)
+
+    # 分數：規格20 + 人臉25 + 相關35 + 延遲20 = 100；有 B 對照時另給參考項（不進硬性總分）
+    items: list[dict[str, Any]] = [
+        _qc_item(
+            id="spec_1080p25",
+            name="成片規格",
+            value=f"{c_info['width']}x{c_info['height']} / {c_info['fps']}fps / {c_info['duration']:.1f}s",
+            meaning="量產交付規格。不是 1920×1080、25 格時，後製與播放容易出問題。",
+            threshold=f"{TARGET_WIDTH}x{TARGET_HEIGHT} @ {TARGET_FPS}fps",
+            status="pass" if spec_ok else "fail",
+            weight=20,
+            score=20 if spec_ok else 0,
+        ),
+        _qc_item(
+            id="face_detect_rate",
+            name="人臉偵測率",
+            value=f"{det_c*100:.1f}%",
+            meaning="成片裡偵測得到臉的影格比例。太低代表臉常消失、裁切偏掉或畫面不穩，嘴型貼不穩。",
+            threshold="≥ 95%",
+            status="pass" if face_ok else ("warn" if det_c >= 0.85 else "fail"),
+            weight=25,
+            score=(25 if face_ok else max(0.0, 25.0 * (det_c / 0.95))),
+        ),
+        _qc_item(
+            id="corr_C_vs_audio",
+            name="嘴型↔聲音相關",
+            value=f"{c_aud_corr:.3f}",
+            meaning="嘴巴開合曲線跟聲音起伏有多像。愈高愈「對得上拍」；偏低常是對嘴飄、或載體／音訊不搭。",
+            threshold=f"≥ {SYNC_MIN_CORR}",
+            status="pass" if sync_ok else ("warn" if c_aud_corr >= SYNC_MIN_CORR * 0.8 else "fail"),
+            weight=35,
+            score=min(35.0, 35.0 * max(0.0, c_aud_corr) / max(SYNC_MIN_CORR, 1e-6)),
+        ),
+        _qc_item(
+            id="lag_C_vs_audio",
+            name="嘴型↔聲音延遲",
+            value=f"{c_aud_lag:+d} 格",
+            meaning="嘴型相對聲音提早／延後幾格（約 1 格=0.04 秒）。超過門檻會感覺「慢半拍／搶拍」。",
+            threshold=f"±{SYNC_MAX_ABS_LAG_FRAMES} 格內",
+            status="pass" if lag_ok else "fail",
+            weight=20,
+            score=(20 if lag_ok else max(0.0, 20.0 - 4.0 * max(0, abs(c_aud_lag) - SYNC_MAX_ABS_LAG_FRAMES))),
+        ),
+        _qc_item(
+            id="mouth_open_range",
+            name="嘴型開合幅度",
+            value=f"{c_range:.4f}",
+            meaning="嘴巴張合動態範圍（統計上的高低差）。太小可能像「幾乎沒張嘴」；需搭配人眼看。",
+            threshold="參考值（無絕對及格線）",
+            status="info",
+            weight=0,
+            score=0,
+        ),
+        _qc_item(
+            id="pingpong",
+            name="載體是否往回格延伸",
+            value="是" if used_pingpong else "否",
+            meaning="音訊比載體長時，會把載體來回接長。屬正常機制；人眼主要看接縫處是否自然。",
+            threshold="資訊項",
+            status="info",
+            weight=0,
+            score=0,
+        ),
+    ]
+
+    amp_ratio = None
+    corr_c_vs_b_zero = None
+    corr_c_vs_b_best = None
+    corr_b_vs_audio = None
+    if b_ref_mp4 is not None and b_ref_mp4.exists():
+        op_b, _ = _read_mouth_opening(b_ref_mp4)
+        b_range = float(np.percentile(op_b, 95) - np.percentile(op_b, 5)) + 1e-9
+        b_aud_corr, b_aud_lag, _ = _best_lag_corr(op_b, env, max_lag=25)
+        cb_corr, cb_lag, cb_lag0 = _best_lag_corr(op_c, op_b, max_lag=25)
+        amp_ratio = round(c_range / b_range, 3)
+        amp_ok = 0.55 <= amp_ratio <= 1.45
+        corr_c_vs_b_zero = cb_lag0
+        corr_c_vs_b_best = [cb_corr, cb_lag]
+        corr_b_vs_audio = [b_aud_corr, b_aud_lag]
+        items.append(
+            _qc_item(
+                id="amplitude_ratio_C_over_B",
+                name="開合幅度比（C／B）",
+                value=f"{amp_ratio*100:.1f}%",
+                meaning="成片嘴張幅度相對對照片 B。差太多可能張嘴不足或過度誇張（有對照片才有此項）。",
+                threshold="約 55%–145%（參考）",
+                status="pass" if amp_ok else "warn",
+                weight=0,
+                score=0,
+            )
+        )
+        items.append(
+            _qc_item(
+                id="corr_C_vs_B",
+                name="嘴型↔對照片 B 相關",
+                value=f"零延遲 {cb_lag0:.3f}；最佳 {cb_corr:.3f}（{cb_lag:+d} 格）",
+                meaning="成片嘴型跟對照畫面嘴型像不像。量產外部音訊常無「同內容畫面」，此項僅供參考。",
+                threshold="參考值",
+                status="info",
+                weight=0,
+                score=0,
+            )
+        )
+        items.append(
+            _qc_item(
+                id="corr_B_vs_audio",
+                name="對照片 B↔聲音相關",
+                value=f"{b_aud_corr:.3f}（{b_aud_lag:+d} 格）",
+                meaning="對照片本身嘴型跟這段聲音是否本來就對得上。若 B 本來就不對，不能怪 C。",
+                threshold="參考值",
+                status="info",
+                weight=0,
+                score=0,
+            )
+        )
+
+    score = round(sum(float(it["score"]) for it in items), 1)
+    score_max = 100.0
+    if score >= 90 and hard_pass:
+        grade = "A"
+        verdict = "通過"
+    elif score >= 75 and hard_pass:
+        grade = "B"
+        verdict = "通過"
+    elif hard_pass:
+        grade = "C"
+        verdict = "通過（邊緣）"
+    elif score >= 60:
+        grade = "D"
+        verdict = "需人眼複檢"
+    else:
+        grade = "F"
+        verdict = "需人眼複檢"
 
     metrics: dict[str, Any] = {
         "teacher": teacher_name,
@@ -796,46 +963,74 @@ def evaluate_output_and_write_report(
         "resolution": f"{c_info['width']}x{c_info['height']}",
         "fps": c_info["fps"],
         "duration_sec": c_info["duration"],
-        "spec_1080p25_ok": (c_info["width"] == TARGET_WIDTH and c_info["height"] == TARGET_HEIGHT and abs(c_info["fps"] - TARGET_FPS) < 0.2),
+        "spec_1080p25_ok": spec_ok,
         "used_pingpong_loop": used_pingpong,
         "face_detect_rate": round(det_c, 4),
         "mouth_open_range_C": c_range,
         "corr_C_vs_audio": c_aud_corr,
         "lag_C_vs_audio_frames": c_aud_lag,
         "corr_C_vs_audio_lag0": c_aud_lag0,
-        "amplitude_ratio_C_over_B": None,
-        "corr_C_vs_B_zero_lag": None,
-        "corr_B_vs_audio": None,
-        "verdict": "通過" if (c_aud_corr >= SYNC_MIN_CORR and abs(c_aud_lag) <= SYNC_MAX_ABS_LAG_FRAMES and det_c >= 0.95) else "需人眼複檢",
+        "amplitude_ratio_C_over_B": amp_ratio,
+        "corr_C_vs_B_zero_lag": corr_c_vs_b_zero,
+        "corr_C_vs_B_best": corr_c_vs_b_best,
+        "corr_B_vs_audio": corr_b_vs_audio,
+        "qc_score": score,
+        "qc_score_max": score_max,
+        "qc_grade": grade,
+        "qc_items": items,
+        "verdict": verdict,
     }
-
-    if b_ref_mp4 is not None and b_ref_mp4.exists():
-        op_b, _ = _read_mouth_opening(b_ref_mp4)
-        b_range = float(np.percentile(op_b, 95) - np.percentile(op_b, 5)) + 1e-9
-        b_aud_corr, b_aud_lag, _ = _best_lag_corr(op_b, env, max_lag=25)
-        cb_corr, cb_lag, cb_lag0 = _best_lag_corr(op_c, op_b, max_lag=25)
-        metrics["amplitude_ratio_C_over_B"] = round(c_range / b_range, 3)
-        metrics["corr_C_vs_B_zero_lag"] = cb_lag0
-        metrics["corr_C_vs_B_best"] = [cb_corr, cb_lag]
-        metrics["corr_B_vs_audio"] = [b_aud_corr, b_aud_lag]
 
     metrics_json.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
 
     lines = [
-        f"FeatherTalk 對嘴生成質檢報告",
-        f"========================================",
+        "FeatherTalk 成片 C 品管報告",
+        "========================================",
         f"老師：{teacher_name}",
         f"成片路徑：{c_mp4}",
-        f"畫質規格：{metrics['resolution']} / {metrics['fps']} fps / {metrics['duration_sec']} 秒（1080p 25格檢查：{'通過' if metrics['spec_1080p25_ok'] else '未達標'}）",
-        f"推論載體模式：{'單一連續段 + 往回格（Ping-Pong）無縫延伸' if used_pingpong else '單一完整連續段（無剪接、無需折返）'}",
-        f"人臉偵測率：{metrics['face_detect_rate']*100:.1f}%",
-        f"C 嘴型與聲音同步相關：{c_aud_corr:.3f}（延遲 {c_aud_lag:+d} 影格，門檻 >= {SYNC_MIN_CORR} 且延遲在 ±{SYNC_MAX_ABS_LAG_FRAMES} 格內）",
+        f"綜合評分：{score}/{score_max:.0f}（等級 {grade}）",
+        f"綜合判定：{verdict}",
+        "",
+        "【各項品管】",
     ]
-    if metrics["amplitude_ratio_C_over_B"] is not None:
-        lines.append(f"嘴型開合幅度（C 相對 B 原片）：{metrics['amplitude_ratio_C_over_B']*100:.1f}%")
-        lines.append(f"C 與 B 嘴型零延遲相關：{metrics['corr_C_vs_B_zero_lag']:.3f}")
-    else:
-        lines.append(f"C 嘴型開合幅度（p95-p5）：{c_range:.4f}")
-    lines.append(f"綜合判定：{metrics['verdict']}")
+    for it in items:
+        lines.append(f"- {it['name']}：{it['value']}｜狀態={it['status']}｜門檻={it['threshold']}")
+        lines.append(f"  意義：{it['meaning']}")
+    lines.append("")
+    lines.append("說明：評分供量產前篩選；最終仍以人眼看嘴型／牙齒／貼合為準。")
     report_txt.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    md_path = report_md or (report_txt.parent / "qc_scorecard.md")
+    md = [
+        f"# 成片 C 品管計分卡",
+        "",
+        f"- 老師：{teacher_name}",
+        f"- 成片：`{c_mp4}`",
+        f"- **綜合評分：{score}/{score_max:.0f}（等級 {grade}）**",
+        f"- **綜合判定：{verdict}**",
+        "",
+        "| 項目 | 數值 | 狀態 | 門檻 | 意義 |",
+        "|---|---|---|---|---|",
+    ]
+    for it in items:
+        md.append(
+            f"| {it['name']} | {it['value']} | {it['status']} | {it['threshold']} | {it['meaning']} |"
+        )
+    md.extend(
+        [
+            "",
+            "## 怎麼看",
+            "- **pass**：這項達標。",
+            "- **warn**：勉強可用，建議人眼再看。",
+            "- **fail**：這項未過，優先排查。",
+            "- **info**：參考資訊，不計入硬性總分。",
+            "",
+            "硬性通過條件：規格 1080p25、人臉偵測率≥95%、嘴型↔聲音相關與延遲同時達門檻。",
+            "",
+        ]
+    )
+    md_path.write_text("\n".join(md), encoding="utf-8")
+    metrics["qc_report_md"] = str(md_path)
+    metrics["qc_report_txt"] = str(report_txt)
+    metrics_json.write_text(json.dumps(metrics, ensure_ascii=False, indent=2), encoding="utf-8")
     return metrics

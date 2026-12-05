@@ -333,6 +333,22 @@ def api_job_report(job_id: str) -> FileResponse:
     return FileResponse(str(p), media_type="text/plain; charset=utf-8", filename=f"{job_id}_report.txt")
 
 
+@app.get("/api/jobs/{job_id}/qc.md")
+def api_job_qc_md(job_id: str) -> FileResponse:
+    p = JOBS_DIR / job_id / "qc_scorecard.md"
+    if not p.exists():
+        raise HTTPException(404, "品管計分卡尚未產生")
+    return FileResponse(str(p), media_type="text/markdown; charset=utf-8", filename=f"{job_id}_qc_scorecard.md")
+
+
+@app.get("/api/jobs/{job_id}/metrics.json")
+def api_job_metrics(job_id: str) -> FileResponse:
+    p = JOBS_DIR / job_id / "metrics.json"
+    if not p.exists():
+        raise HTTPException(404, "指標 JSON 尚未產生")
+    return FileResponse(str(p), media_type="application/json", filename=f"{job_id}_metrics.json")
+
+
 if __name__ == "__main__":
     import uvicorn
 

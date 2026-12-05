@@ -592,8 +592,9 @@ def run_lipsync_job(
             auto_poweroff=True,
         )
 
-    log_cb("步驟 4/5：計算量化指標、合成對照片...")
+    log_cb("步驟 4/5：品管計分、合成對照片...")
     report_txt = jdir / "report.txt"
+    report_md = jdir / "qc_scorecard.md"
     metrics_json = jdir / "metrics.json"
     b_ref_norm = None
     if b_ref_video_path and Path(b_ref_video_path).exists():
@@ -608,6 +609,11 @@ def run_lipsync_job(
         teacher_name=teacher["name"],
         used_pingpong=ext_info["used_pingpong"],
         b_ref_mp4=b_ref_norm,
+        report_md=report_md,
+    )
+    log_cb(
+        f"品管評分 {metrics.get('qc_score')}/{metrics.get('qc_score_max')} "
+        f"（等級 {metrics.get('qc_grade')}）｜判定：{metrics.get('verdict')}"
     )
 
     side_b = None
@@ -633,7 +639,8 @@ def run_lipsync_job(
             "C": out_c,
             "C_vs_B": side_b,
             "C_vs_A": side_a,
-            "report": report_txt,
+            "report_txt": report_txt,
+            "report_md": report_md,
             "metrics": metrics_json,
         },
         meta={
@@ -642,6 +649,9 @@ def run_lipsync_job(
             "carrier_label": carrier_label,
             "carrier_page_url": carrier_page_url,
             "mode": mode_key,
+            "qc_score": metrics.get("qc_score"),
+            "qc_grade": metrics.get("qc_grade"),
+            "verdict": metrics.get("verdict"),
         },
     )
     log_cb(f"已歸檔：{archived.get('folder')}")

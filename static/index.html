@@ -57,6 +57,15 @@
     .pathbox { display:flex; gap:8px; align-items:center; margin-top:6px; }
     .pathbox input { flex:1; }
     .pathbox button { width:auto; margin:0; padding:10px 12px; background:#334155; font-size:13px; }
+    .qc-table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; }
+    .qc-table th, .qc-table td { border:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top; }
+    .qc-table th { background:#0b1220; color:#94a3b8; font-weight:600; }
+    .qc-table td.meaning { color:#94a3b8; font-size:12px; line-height:1.45; }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+    .badge.pass { background:#14532d; color:#86efac; }
+    .badge.warn { background:#78350f; color:#fcd34d; }
+    .badge.fail { background:#7f1d1d; color:#fca5a5; }
+    .badge.info { background:#1e293b; color:#cbd5e1; }
   </style>
 </head>
 <body>
@@ -189,6 +198,14 @@
     <div class="log" id="jobLog"></div>
     <div id="resultArea" style="display:none;">
       <div class="metrics" id="metricsGrid"></div>
+      <h2 style="margin:18px 0 0;font-size:16px;">品管計分卡（每次生成 C 都會顯示並歸檔）</h2>
+      <div class="hint" style="margin-top:6px;">分數協助篩選；最終仍以人眼看嘴型／牙齒／貼合為準。</div>
+      <div style="overflow:auto;">
+        <table class="qc-table" id="qcTable">
+          <thead><tr><th>項目</th><th>數值</th><th>狀態</th><th>門檻</th><th>意義</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
       <pre class="log" id="reportText"></pre>
       <div class="actions" id="resultLinks"></div>
       <video id="resultVideo" controls></video>
@@ -472,22 +489,41 @@ function renderResult(jid, res) {
     train_a_carrier: '參數庫驗證載體',
   }[res.carrier_mode] || (res.carrier_label || res.carrier_mode || '-');
   document.getElementById('resultArea').style.display = 'block';
+  const scoreTxt = (m.qc_score != null)
+    ? `${m.qc_score}/${m.qc_score_max || 100}（${m.qc_grade || '-'}）`
+    : '-';
+  const verdictClass = String(m.verdict || '').includes('通過') ? 'ok' : 'warn';
   const cards = [
     ['類型', res.mode === 'trial' ? '試產驗證 C' : '正式量產 C', 'ok'],
-    ['綜合判定', m.verdict, m.verdict === '通過' ? 'ok' : 'warn'],
-    ['畫質規格', `${m.resolution} / ${m.fps}fps`, m.spec_1080p25_ok ? 'ok' : 'err'],
+    ['綜合評分', scoreTxt, verdictClass],
+    ['綜合判定', m.verdict || '-', verdictClass],
     ['使用參數庫', res.library_version || '（單一套）', 'ok'],
     ['載體來源', carrierLabel, 'ok'],
-    ['嘴型與聲音', `${m.corr_C_vs_audio}（差 ${m.lag_C_vs_audio_frames} 格）`, 'ok'],
     ['倉庫資料夾', deliv.folder || '（未歸檔）', deliv.folder ? 'ok' : 'warn'],
   ];
   document.getElementById('metricsGrid').innerHTML = cards.map(
     ([k,v,c]) => `<div class="mcard"><div class="k">${k}</div><div class="v ${c}" style="font-size:14px;word-break:break-all;">${v}</div></div>`
   ).join('');
+
+  const tbody = document.querySelector('#qcTable tbody');
+  const items = m.qc_items || [];
+  tbody.innerHTML = items.length
+    ? items.map(it => `
+        <tr>
+          <td>${it.name || ''}</td>
+          <td>${it.value || ''}</td>
+          <td><span class="badge ${it.status || 'info'}">${it.status || ''}</span></td>
+          <td>${it.threshold || ''}</td>
+          <td class="meaning">${it.meaning || ''}</td>
+        </tr>`).join('')
+    : `<tr><td colspan="5" class="meaning">此成片尚無品管明細（舊任務）。新生成的 C 會列出各項意義。</td></tr>`;
+
   document.getElementById('reportText').textContent = res.report_text || '';
   document.getElementById('resultLinks').innerHTML = `
     <a href="/api/jobs/${jid}/video" download>下載成片 C</a>
-    <a href="/api/jobs/${jid}/report" download>下載文字報告</a>
+    <a href="/api/jobs/${jid}/report" download>下載 TXT 報告</a>
+    <a href="/api/jobs/${jid}/qc.md" download>下載 MD 計分卡</a>
+    <a href="/api/jobs/${jid}/metrics.json" download>下載 JSON 指標</a>
   `;
   document.getElementById('resultVideo').src = `/api/jobs/${jid}/video`;
 }
