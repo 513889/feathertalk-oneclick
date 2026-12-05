@@ -102,8 +102,8 @@
   </div>
   <div class="rules-bar" id="rulesBar"></div>
   <div class="note" id="helpNote">
-    <div><strong>GitHub 同步什麼？</strong>只同步程式／網頁規則。已練好的參數庫權重與影片<strong>不會</strong>進 GitHub（檔太大）；它們留在本機 <code>teachers/</code>，換機器要另外拷貝或備份。</div>
-    <div style="margin-top:6px;"><strong>輸出倉庫：</strong>成片 C、C/B 對照、C/A 對照會歸檔到可設定的倉庫路徑（預設在安裝目錄下的 <code>delivery/</code>），<strong>不寫死 D: 或 C:</strong>；可依哪顆硬碟空間大自行改。</div>
+    <div><strong>GitHub 同步什麼？</strong>只同步程式／網頁規則。參數庫請用下方「匯出／匯入」打包，建議上傳到 <strong>Google Drive</strong> 給同事下載（不要整包推進 GitHub）。</div>
+    <div style="margin-top:6px;"><strong>資料放哪：</strong>參數庫在安裝目錄的 <code>teachers/</code>。5060 請放 <strong>D:</strong>（空間大）；<strong>不要放 C:</strong>。</div>
     <div style="margin-top:6px;"><strong>自動從目錄取片訓練：</strong>右側只要填對「老師名稱」（「正明」或「正明老師」皆可），不必貼網址、也不必上傳 A。</div>
   </div>
 
@@ -168,10 +168,33 @@
       <span class="section-label">輸出倉庫</span>
       <div class="pathbox">
         <input type="text" id="deliveryRoot" placeholder="載入中…" />
-        <button type="button" onclick="saveDeliveryRoot()">儲存</button>
+        <button type="button" class="btn-secondary" style="margin-top:0;" onclick="saveDeliveryRoot()">儲存</button>
       </div>
       <div class="hint" id="deliveryHint">預設在程式目錄 delivery/；可改到空間較大的槽位。</div>
       <div class="hint" id="deliverySuggest"></div>
+
+      <span class="section-label">參數庫打包給同事（建議丟 Google Drive）</span>
+      <div class="row2">
+        <div class="field">
+          <label>匯出目前選取的老師</label>
+          <div class="checkrow" style="margin-top:6px;">
+            <input type="checkbox" id="exportIncludeTrain" checked />
+            <div><div>含訓練片 A_train</div><div class="hint">較完整；檔會較大</div></div>
+          </div>
+          <button type="button" class="btn-secondary" style="margin-top:8px;width:100%;" onclick="exportLibrary()">匯出參數庫 ZIP</button>
+        </div>
+        <div class="field">
+          <label>匯入同事的參數庫 ZIP</label>
+          <div class="dropzone compact" id="dzImportLib" data-input="importZip" data-accept=".zip,application/zip" data-placeholder="拖放參數庫 ZIP">拖放參數庫 ZIP</div>
+          <input type="file" id="importZip" accept=".zip,application/zip" />
+          <div class="checkrow" style="margin-top:6px;">
+            <input type="checkbox" id="importOverwrite" />
+            <div><div>若同名已存在則覆蓋</div></div>
+          </div>
+          <button type="button" class="btn-secondary" style="margin-top:8px;width:100%;" onclick="importLibrary()">開始匯入</button>
+        </div>
+      </div>
+      <div class="hint" id="teachersPathHint"></div>
       </div>
       <div class="card-foot">
       <button id="btnInfer" class="btn-primary-action" onclick="startInfer()" style="margin-top:0;">開始生成成片 C（1080p 25格）</button>
@@ -280,6 +303,13 @@ async function init() {
   setupDropzones();
   onInferModeChange();
   onCarrierSrcChange();
+  if (r.teachers_dir) {
+    const warn = r.data_on_system_drive
+      ? '注意：目前參數庫在 C:，空間容易不夠；5060 請改放到 D:。'
+      : '參數庫路徑正常（非系統槽）。';
+    document.getElementById('teachersPathHint').textContent =
+      `本機參數庫：${r.teachers_dir}。${warn} 匯出檔在 ${r.exports_dir || 'exports/'}，可上傳 Google Drive 分享。`;
+  }
   await refreshDelivery();
   await refreshTeachers();
   await refreshEnlightenCatalog();
@@ -367,9 +397,14 @@ function setupDropzones() {
       const files = e.dataTransfer && e.dataTransfer.files;
       if (!files || !files.length) return;
       const f = files[0];
-      if (acceptPrefix.length && !acceptPrefix.some(p => (f.type || '').startsWith(p) || (p==='video/' && /\.(mp4|mov|mkv|webm)$/i.test(f.name)) || (p==='audio/' && /\.(wav|mp3|m4a|aac)$/i.test(f.name)))) {
-        // 仍允許常見副檔名；瀏覽器 type 有時為空
-        if (!/\.(mp4|mov|mkv|webm|wav|mp3|m4a|aac)$/i.test(f.name)) {
+      if (acceptPrefix.length && !acceptPrefix.some(p =>
+        (f.type || '').startsWith(p) ||
+        p === 'application/zip' && /\.zip$/i.test(f.name) ||
+        p === '.zip' && /\.zip$/i.test(f.name) ||
+        (p==='video/' && /\.(mp4|mov|mkv|webm)$/i.test(f.name)) ||
+        (p==='audio/' && /\.(wav|mp3|m4a|aac)$/i.test(f.name))
+      )) {
+        if (!/\.(mp4|mov|mkv|webm|wav|mp3|m4a|aac|zip)$/i.test(f.name)) {
           alert('檔案類型不符合此欄位');
           return;
         }
@@ -520,11 +555,50 @@ function watchJob(jid, label) {
       clearInterval(pollTimer);
       await refreshTeachers();
       if (j.type === 'infer' && j.result) renderResult(jid, j.result);
+      if (j.type === 'export_library' && j.result) {
+        document.getElementById('resultArea').style.display = 'block';
+        const name = (j.result.zip_path || '').split(/[/\\]/).pop();
+        document.getElementById('metricsGrid').innerHTML = `
+          <div class="mcard"><div class="k">匯出老師</div><div class="v ok">${j.result.teacher_name || ''}</div></div>
+          <div class="mcard"><div class="k">大小</div><div class="v ok">${j.result.size_mb || '-'} MB</div></div>
+          <div class="mcard"><div class="k">檔案數</div><div class="v ok">${j.result.file_count || '-'}</div></div>`;
+        document.querySelector('#qcTable tbody').innerHTML = '';
+        document.getElementById('reportText').textContent = j.result.zip_path || '';
+        document.getElementById('resultLinks').innerHTML = name
+          ? `<a href="/api/exports/${encodeURIComponent(name)}" download>下載參數庫 ZIP（再上傳 Google Drive 給同事）</a>`
+          : '';
+        document.getElementById('resultVideo').removeAttribute('src');
+      }
+      if (j.type === 'import_library' && j.result) {
+        alert(`匯入完成：${j.result.teacher_name || j.result.teacher_id}`);
+      }
     } else if (j.status === 'ERROR') {
       clearInterval(pollTimer);
       alert('任務失敗：' + j.error);
     }
   }, 3000);
+}
+
+async function exportLibrary() {
+  const tid = document.getElementById('teacherSelect').value;
+  if (!tid) return alert('請先在左側選一位老師');
+  const fd = new FormData();
+  fd.append('include_train', document.getElementById('exportIncludeTrain').checked ? '1' : '0');
+  fd.append('include_source', '0');
+  const res = await fetch(`/api/teachers/${encodeURIComponent(tid)}/export`, { method:'POST', body:fd }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  watchJob(res.job_id, '匯出參數庫');
+}
+
+async function importLibrary() {
+  const f = document.getElementById('importZip').files[0];
+  if (!f) return alert('請先拖放或選擇參數庫 ZIP');
+  const fd = new FormData();
+  fd.append('library_zip', f);
+  fd.append('overwrite', document.getElementById('importOverwrite').checked ? '1' : '0');
+  const res = await fetch('/api/teachers/import', { method:'POST', body:fd }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  watchJob(res.job_id, '匯入參數庫');
 }
 
 function renderResult(jid, res) {

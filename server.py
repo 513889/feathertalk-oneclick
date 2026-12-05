@@ -21,10 +21,12 @@ from enlighten_crawler import (
     load_enlighten_catalog,
 )
 from delivery_store import get_delivery_root, set_delivery_root, suggest_delivery_roots
+from library_pack import export_teacher_library, import_teacher_library
 from library_versions import list_versions, set_active_version
 from pipeline import (
     APP_ROOT,
     JOBS_DIR,
+    TEACHERS_DIR,
     create_teacher_from_source,
     list_teachers,
     load_teacher,
@@ -38,6 +40,8 @@ STATIC_DIR = APP_ROOT / "static"
 STATIC_DIR.mkdir(parents=True, exist_ok=True)
 UPLOADS_DIR = APP_ROOT / "uploads"
 UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+EXPORTS_DIR = APP_ROOT / "exports"
+EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
 HOST = os.environ.get("FT_HOST", "0.0.0.0")
 PORT = int(os.environ.get("FT_PORT", "8792"))
@@ -95,6 +99,10 @@ def get_rules() -> dict[str, Any]:
         "output_audio_sr": rules.OUTPUT_AUDIO_SR,
         "delivery_root": str(get_delivery_root()),
         "github_syncs_libraries": False,
+        "teachers_dir": str(TEACHERS_DIR.resolve()),
+        "exports_dir": str(EXPORTS_DIR.resolve()),
+        "app_root": str(APP_ROOT.resolve()),
+        "data_on_system_drive": str(TEACHERS_DIR.resolve()).lower().startswith("c:"),
     }
 
 
@@ -240,6 +248,75 @@ async def api_set_active_version(teacher_id: str, version_id: str = Form(...)) -
     except Exception as e:
         raise HTTPException(400, str(e)) from e
     return {"teacher_id": teacher_id, "active_version": version_id, "status": "OK"}
+
+
+@app.post("/api/teachers/{teacher_id}/export")
+async def api_export_teacher(
+    teacher_id: str,
+    include_train: str = Form("1"),
+    include_source: str = Form("0"),
+) -> dict[str, Any]:
+    """匯出參數庫 zip（放 exports/，給同事下載／上傳 Google Drive）。"""
+    jid = f"export_{uuid.uuid4().hex[:10]}"
+    stamp = time.strftime("%Y%m%d_%H%M%S")
+    out_zip = EXPORTS_DIR / f"feathertalk_library_{teacher_id}_{stamp}.zip"
+    _job_update(jid, type="export_library", status="RUNNING", teacher_id=teacher_id, logs=[])
+
+    def _worker() -> None:
+        try:
+            res = export_teacher_library(
+                teacher_id,
+                out_zip,
+                include_train=include_train.strip() in ("1", "true", "True", "yes"),
+                include_source=include_source.strip() in ("1", "true", "True", "yes"),
+                log_cb=lambda m: _job_log(jid, m),
+            )
+            _job_update(jid, status="DONE", result=res)
+        except Exception as e:
+            _job_log(jid, f"失敗：{e}")
+            _job_update(jid, status="ERROR", error=str(e), traceback=traceback.format_exc())
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": jid, "status": "RUNNING"}
+
+
+@app.get("/api/exports/{filename}")
+def api_download_export(filename: str) -> FileResponse:
+    safe = Path(filename).name
+    p = EXPORTS_DIR / safe
+    if not p.exists() or not p.is_file():
+        raise HTTPException(404, "找不到匯出檔")
+    return FileResponse(str(p), filename=safe, media_type="application/zip")
+
+
+@app.post("/api/teachers/import")
+async def api_import_teacher(
+    library_zip: UploadFile = File(...),
+    overwrite: str = Form("0"),
+) -> dict[str, Any]:
+    """匯入同事提供的參數庫 zip。"""
+    if not library_zip.filename:
+        raise HTTPException(400, "請上傳 zip")
+    jid = f"import_{uuid.uuid4().hex[:10]}"
+    saved = UPLOADS_DIR / f"{jid}_{Path(library_zip.filename).name}"
+    with saved.open("wb") as f:
+        shutil.copyfileobj(library_zip.file, f)
+    _job_update(jid, type="import_library", status="RUNNING", logs=[])
+
+    def _worker() -> None:
+        try:
+            res = import_teacher_library(
+                saved,
+                overwrite=overwrite.strip() in ("1", "true", "True", "yes"),
+                log_cb=lambda m: _job_log(jid, m),
+            )
+            _job_update(jid, status="DONE", result=res)
+        except Exception as e:
+            _job_log(jid, f"失敗：{e}")
+            _job_update(jid, status="ERROR", error=str(e), traceback=traceback.format_exc())
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": jid, "status": "RUNNING"}
 
 
 @app.post("/api/jobs/infer")
