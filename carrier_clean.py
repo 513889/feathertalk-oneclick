@@ -90,72 +90,79 @@ def _sharpen(bgr: np.ndarray, amount: float = 1.35) -> np.ndarray:
 def synthesize_left_wood(h: int, w_band: int, seed: int = 0) -> np.ndarray:
     """銳利直紋木櫃（莊嚴深色，禁止糊感）。"""
     rng = np.random.default_rng(seed)
-    # 底板：深胡桃
     base = np.zeros((h, w_band, 3), np.float32)
-    base[:] = (28, 42, 62)  # BGR
-    # 垂直板條
+    base[:] = (32, 48, 70)  # BGR 深胡桃
+    ys = np.linspace(0, 1, h, dtype=np.float32)[:, None]
+    # 上下微漸層（頂略亮）
+    base += (12 * (1.0 - ys))[:, :, None]
     x = 0
     while x < w_band:
-        plank = int(rng.integers(10, 18))
-        tone = float(rng.uniform(-10, 14))
-        highlight = float(rng.uniform(8, 22))
+        plank = int(rng.integers(11, 17))
+        tone = float(rng.uniform(-8, 12))
         for dx in range(plank):
             xx = x + dx
             if xx >= w_band:
                 break
-            # 板縫暗線
-            edge = 1.0 if dx in (0, plank - 1) else 0.0
-            v = tone - edge * 18
-            # 右緣微亮（立體）
-            if dx == plank - 2:
-                v += highlight * 0.45
-            base[:, xx, :] += v
+            seam = 22.0 if dx in (0, plank - 1) else 0.0
+            bevel = 14.0 if dx == 1 else (10.0 if dx == plank - 2 else 0.0)
+            base[:, xx, :] += tone - seam + bevel
         x += plank
-    # 直向木紋噪訊（高頻，保持銳利）
-    grain = rng.normal(0, 4.5, size=(h, 1, 1)).astype(np.float32)
-    grain = np.repeat(grain, w_band, axis=1)
-    # 細直紋
-    fine = (np.arange(w_band)[None, :] * 0.7 + rng.normal(0, 1.0, size=(h, w_band))).astype(np.float32)
-    fine = (np.sin(fine) * 3.0)[:, :, None]
-    out = np.clip(base + grain + fine, 0, 255).astype(np.uint8)
-    # 上下橫框
-    cv2.rectangle(out, (0, 0), (w_band - 1, max(6, h // 40)), (18, 28, 40), -1)
-    cv2.rectangle(out, (0, h - max(8, h // 35)), (w_band - 1, h - 1), (18, 28, 40), -1)
-    return _sharpen(out, 1.5)
+    # 高頻直紋（銳利）
+    yy = np.arange(h, dtype=np.float32)[:, None]
+    xx = np.arange(w_band, dtype=np.float32)[None, :]
+    grain = (np.sin(yy * 0.35 + xx * 0.02) * 2.8 + rng.normal(0, 2.2, size=(h, w_band))).astype(np.float32)
+    out = np.clip(base + grain[:, :, None], 0, 255).astype(np.uint8)
+    cv2.rectangle(out, (0, 0), (w_band - 1, max(5, h // 45)), (20, 30, 44), -1)
+    cv2.rectangle(out, (0, h - max(7, h // 38)), (w_band - 1, h - 1), (20, 30, 44), -1)
+    return _sharpen(out, 1.8)
 
 
 def synthesize_right_bookshelf(h: int, w_band: int, seed: int = 1) -> np.ndarray:
-    """銳利書櫃重繪：層板 + 書脊色塊，莊嚴清楚、不糊。"""
+    """莊嚴書櫃重繪：深木層架＋沉穩書脊，邊緣銳利但不卡通。"""
     rng = np.random.default_rng(seed)
-    canvas = np.zeros((h, w_band, 3), np.uint8)
-    canvas[:] = (22, 32, 48)
-    shelf_h = max(28, h // 7)
-    y = int(h * 0.04)
-    wood = (30, 48, 72)
-    while y < int(h * 0.78):
-        # 層板
-        cv2.rectangle(canvas, (0, y), (w_band - 1, min(h - 1, y + 6)), wood, -1)
-        # 書脊
-        x = 3
-        row_bottom = min(int(h * 0.78) - 2, y + shelf_h - 4)
-        while x < w_band - 4:
-            bw = int(rng.integers(7, 14))
-            bh = int(rng.integers(shelf_h // 2, shelf_h - 8))
-            color = (
-                int(rng.integers(40, 210)),
-                int(rng.integers(40, 180)),
-                int(rng.integers(40, 160)),
-            )
+    canvas = np.zeros((h, w_band, 3), np.float32)
+    canvas[:] = (26, 38, 55)
+    # 玻璃暗色底
+    canvas[: int(h * 0.78), :] = (24, 34, 48)
+    shelf_h = max(30, h // 6)
+    y = int(h * 0.05)
+    wood = np.array([34, 52, 78], np.float32)
+    palette = [
+        (40, 55, 85),
+        (45, 70, 95),
+        (35, 48, 70),
+        (50, 62, 88),
+        (38, 58, 100),
+        (42, 50, 65),
+        (55, 75, 110),
+        (30, 45, 60),
+    ]
+    while y < int(h * 0.76):
+        y_board = min(h - 1, y + 5)
+        canvas[y:y_board, :] = wood
+        # 層板高光
+        if y_board + 1 < h:
+            canvas[y_board : y_board + 1, :] = wood + 18
+        x = 4
+        row_bottom = min(int(h * 0.76) - 3, y + shelf_h - 6)
+        while x < w_band - 5:
+            bw = int(rng.integers(8, 13))
+            bh = int(rng.integers(int(shelf_h * 0.55), shelf_h - 10))
+            color = np.array(palette[int(rng.integers(0, len(palette)))], np.float32)
+            color += rng.normal(0, 6, size=3)
             y0 = row_bottom - bh
-            cv2.rectangle(canvas, (x, y0), (min(w_band - 2, x + bw), row_bottom), color, -1)
-            # 書脊高光邊（銳利）
-            cv2.line(canvas, (x, y0), (x, row_bottom), (min(255, color[0] + 40),) * 3, 1)
-            x += bw + int(rng.integers(1, 3))
+            x1 = min(w_band - 2, x + bw)
+            canvas[y0:row_bottom, x:x1] = np.clip(color, 0, 255)
+            # 銳利左緣高光／右緣暗邊
+            canvas[y0:row_bottom, x] = np.clip(color + 22, 0, 255)
+            if x1 - 1 > x:
+                canvas[y0:row_bottom, x1 - 1] = np.clip(color - 18, 0, 255)
+            x += bw + int(rng.integers(1, 2))
         y += shelf_h
-    # 玻璃門框感
-    cv2.rectangle(canvas, (0, int(h * 0.03)), (w_band - 1, int(h * 0.78)), (40, 55, 75), 2)
-    cv2.line(canvas, (w_band // 2, int(h * 0.03)), (w_band // 2, int(h * 0.78)), (40, 55, 75), 1)
-    return _sharpen(canvas, 1.4)
+    out = np.clip(canvas, 0, 255).astype(np.uint8)
+    cv2.rectangle(out, (1, int(h * 0.04)), (w_band - 2, int(h * 0.77)), (42, 60, 82), 2)
+    cv2.line(out, (w_band // 2, int(h * 0.04)), (w_band // 2, int(h * 0.77)), (38, 54, 74), 1)
+    return _sharpen(out, 1.6)
 
 
 def paste_band(dst: np.ndarray, patch: np.ndarray, x0: int, y0: int, y1: int, feather: int = 8) -> np.ndarray:
@@ -216,7 +223,7 @@ def redraw_right_bookshelf(bgr: np.ndarray, frame_idx: int = 0) -> np.ndarray:
 
 
 def match_robe_lighting(original: np.ndarray, cleaned: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """去字區光影對齊：用字幕上方乾淨袍面做 LAB 均值／方差匹配，並避免過暗。"""
+    """去字區光影對齊：對齊上方乾淨袍面 LAB，並強制拉亮避免過暗帶。"""
     if int(mask.sum()) == 0:
         return cleaned
     h, w = cleaned.shape[:2]
@@ -225,18 +232,23 @@ def match_robe_lighting(original: np.ndarray, cleaned: np.ndarray, mask: np.ndar
         return cleaned
     y0, y1 = int(ys.min()), int(ys.max())
     x0, x1 = int(xs.min()), int(xs.max())
-    # 參考帶：字幕區上方
     ref_y1 = max(0, y0 - 2)
-    ref_y0 = max(0, ref_y1 - max(12, int(h * 0.06)))
+    ref_y0 = max(0, ref_y1 - max(16, int(h * 0.08)))
     ref = original[ref_y0:ref_y1, max(0, x0) : min(w, x1)]
     if ref.size < 100:
-        ref = original[max(0, y0 - 40) : y0, max(0, x0) : min(w, x1)]
+        ref = original[max(0, y0 - 50) : y0, max(0, x0) : min(w, x1)]
     if ref.size < 100:
         return cleaned
 
     out = cleaned.copy()
     lab_o = cv2.cvtColor(out, cv2.COLOR_BGR2LAB).astype(np.float32)
     lab_r = cv2.cvtColor(ref, cv2.COLOR_BGR2LAB).astype(np.float32)
+    # 也取原圖「字區鄰近」未遮罩袍面當第二參考（更貼原片光影）
+    neigh = np.zeros((h, w), np.uint8)
+    neigh[max(0, y0 - 8) : min(h, y1 + 4), max(0, x0 - 12) : min(w, x1 + 12)] = 255
+    neigh = cv2.bitwise_and(neigh, cv2.bitwise_not(mask))
+    lab_n = cv2.cvtColor(original, cv2.COLOR_BGR2LAB).astype(np.float32)
+
     tgt = lab_o.copy()
     m = mask > 0
     for c in range(3):
@@ -244,18 +256,26 @@ def match_robe_lighting(original: np.ndarray, cleaned: np.ndarray, mask: np.ndar
         ref_vals = lab_r[:, :, c].ravel()
         mu_s, sd_s = float(src_vals.mean()), float(src_vals.std() + 1e-6)
         mu_r, sd_r = float(ref_vals.mean()), float(ref_vals.std() + 1e-6)
+        if int(neigh.sum()) > 200:
+            n_vals = lab_n[:, :, c][neigh > 0]
+            mu_r = 0.55 * mu_r + 0.45 * float(n_vals.mean())
+            sd_r = 0.55 * sd_r + 0.45 * float(n_vals.std() + 1e-6)
         mapped = (lab_o[:, :, c] - mu_s) * (sd_r / sd_s) + mu_r
-        # L 通道：若比參考暗，再抬一點
-        if c == 0 and mu_s < mu_r - 3:
-            mapped = mapped + (mu_r - mu_s) * 0.55
+        if c == 0:
+            # 強制 L 均值對齊；略加亮 4～8，消除「過暗帶」
+            lift = max(0.0, mu_r - float(mapped[m].mean())) + 6.0
+            mapped = mapped + lift
         tgt[:, :, c][m] = mapped[m]
     tgt = np.clip(tgt, 0, 255).astype(np.uint8)
     matched = cv2.cvtColor(tgt, cv2.COLOR_LAB2BGR)
 
-    # 柔邊合成，避免硬邊
-    mask_f = cv2.GaussianBlur(mask, (0, 0), 3).astype(np.float32) / 255.0
+    # 與原圖結構輕混，保留袍褶方向（只在遮罩內）
+    struct = cv2.bilateralFilter(original, 5, 40, 40)
+    mixed = cv2.addWeighted(matched, 0.72, struct, 0.28, 0)
+
+    mask_f = cv2.GaussianBlur(mask, (0, 0), 2.5).astype(np.float32) / 255.0
     mask_f = mask_f[..., None]
-    blended = (matched.astype(np.float32) * mask_f + out.astype(np.float32) * (1.0 - mask_f)).astype(
+    blended = (mixed.astype(np.float32) * mask_f + out.astype(np.float32) * (1.0 - mask_f)).astype(
         np.uint8
     )
     return blended
