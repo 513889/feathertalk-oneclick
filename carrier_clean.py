@@ -105,53 +105,139 @@ def _fix_lama_size(arr: np.ndarray, h: int, w: int) -> np.ndarray:
     return cv2.resize(arr, (w, h), interpolation=cv2.INTER_LINEAR)
 
 
-def restore_left_wood_texture(original: np.ndarray, cleaned: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """左斜面木紋還原：同柱上下借色 + 往內側推進，殘洞 TELEA。"""
-    if int(mask.sum()) == 0:
-        return cleaned
+def _sample_left_wood_colors(original: np.ndarray, x1: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """從原片左櫃非字區取木色（底／面／溝）。"""
+    h, w = original.shape[:2]
+    hsv = cv2.cvtColor(original, cv2.COLOR_BGR2HSV)
+    yellow = cv2.inRange(hsv, (12, 40, 100), (50, 255, 255))
+    white = cv2.inRange(hsv, (0, 0, 170), (180, 80, 255))
+    text = cv2.bitwise_or(yellow, white)
+    zone = np.zeros((h, w), np.uint8)
+    zone[:, :x1] = 255
+    clean = cv2.bitwise_and(zone, cv2.bitwise_not(text))
+    # 偏好中下段木紋（字較少）
+    prefer = np.zeros((h, w), np.uint8)
+    prefer[int(h * 0.55) : int(h * 0.88), :x1] = 255
+    sample = cv2.bitwise_and(clean, prefer)
+    if int(cv2.countNonZero(sample)) < 80:
+        sample = clean
+    pix = original[sample > 0]
+    if pix.size == 0:
+        base = np.array([28.0, 42.0, 62.0], np.float32)
+    else:
+        base = np.median(pix.astype(np.float32), axis=0)
+    hi = np.clip(base * 1.22 + 8, 0, 255)
+    lo = np.clip(base * 0.55, 0, 255)
+    return base, hi, lo
+
+
+def redraw_left_cabinet(original: np.ndarray, cleaned: np.ndarray) -> np.ndarray:
+    """依斜度／亮度／色彩重繪左櫃豎向木紋並貼回（不用正面貼圖）。"""
+    h, w = cleaned.shape[:2]
+    x1 = int(w * 0.155)
+    base, hi, lo = _sample_left_wood_colors(original, x1)
+    canvas = np.zeros((h, x1, 3), np.float32)
+    # 斜度：隨 y 往右傾（對應原片透視）
+    slant = 10.0
+    n_slats = max(10, x1 // 9)
+    spacing = x1 / float(n_slats)
+    xs = np.arange(x1, dtype=np.float32)[None, :]
+    ys = np.arange(h, dtype=np.float32)[:, None]
+    # 局部座標：扣掉斜移後的週期
+    local = (xs - (ys / max(h - 1, 1)) * slant) % spacing
+    # 溝在週期邊緣，面在中間
+    edge = np.minimum(local, spacing - local)
+    groove_w = max(1.2, spacing * 0.10)
+    face = np.clip(edge / groove_w, 0.0, 1.0)
+    # 垂直漸層（上略亮）
+    vshade = 0.92 + 0.16 * (1.0 - ys / max(h - 1, 1))
+    # 微木紋噪點
+    rng = np.random.RandomState(20261206)
+    grain = rng.normal(0.0, 4.5, size=(h, x1, 1)).astype(np.float32)
+    for c in range(3):
+        face_col = lo[c] + (hi[c] - lo[c]) * face
+        mid = base[c] * 0.35 + face_col * 0.65
+        canvas[:, :, c] = np.clip(mid * vshade + grain[:, :, 0], 0, 255)
+    # 右側邊緣與畫面內柔和銜接
+    synth = canvas.astype(np.uint8)
+    out = cleaned.copy()
+    # 上沿：保留天花板線附近原結構一點點（避免硬切）
+    y_ceil = int(h * 0.04)
+    alpha = np.ones((h, x1), np.float32)
+    alpha[:y_ceil, :] *= np.linspace(0.35, 1.0, y_ceil, dtype=np.float32)[:, None]
+    # 右緣羽化
+    feather = min(14, x1 // 3)
+    alpha[:, x1 - feather : x1] *= np.linspace(1.0, 0.15, feather, dtype=np.float32)[None, :]
+    a3 = alpha[..., None]
+    out[:, :x1] = (
+        synth.astype(np.float32) * a3 + cleaned[:, :x1].astype(np.float32) * (1.0 - a3)
+    ).astype(np.uint8)
+    return out
+
+
+def unify_black_sleeve(cleaned: np.ndarray) -> np.ndarray:
+    """人物右手側（畫面左）黑袍：下半拉成與上半同色。"""
     h, w = cleaned.shape[:2]
     out = cleaned.copy()
-    m = (mask > 0).astype(np.uint8)
-    # 優先用「已去字但仍在左區」的 cleaned 當基底；缺洞再從 original 乾淨柱借
-    base = cleaned.copy()
-    ys, xs = np.where(m > 0)
-    for x in np.unique(xs):
-        clean_y = np.where(m[:, x] == 0)[0]
-        # 也接受右鄰柱（更靠畫面內、常較乾淨）
-        x_in = min(w - 1, x + 3)
-        clean_in = np.where(m[:, x_in] == 0)[0]
-        for y in np.where(m[:, x] > 0)[0]:
-            donors = []
-            if clean_y.size:
-                j = int(np.argmin(np.abs(clean_y.astype(np.int32) - y)))
-                donors.append(base[clean_y[j], x])
-            if clean_in.size:
-                j = int(np.argmin(np.abs(clean_in.astype(np.int32) - y)))
-                donors.append(base[clean_in[j], x_in])
-            if donors:
-                out[y, x] = np.median(np.stack(donors, axis=0), axis=0).astype(np.uint8)
-                m[y, x] = 0
-    # 往內側推進
-    cur_m = m.copy()
-    for _ in range(24):
-        donor = np.roll(out, -1, axis=1)
-        donor_ok = np.roll((cur_m == 0).astype(np.uint8), -1, axis=1)
-        take = (cur_m > 0) & (donor_ok > 0)
-        if not np.any(take):
-            break
-        out[take] = donor[take]
-        cur_m[take] = 0
-    if int(cur_m.sum()) > 0:
-        out = cv2.inpaint(out, (cur_m * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
-    # 非左字區回 cleaned（袍等已由 R3 LaMa 決定）
-    keep = mask == 0
-    out[keep] = cleaned[keep]
-    # 輕銳化左補區
-    sharp = cv2.addWeighted(out, 1.2, cv2.GaussianBlur(out, (0, 0), 1.0), -0.2, 0)
-    sharp = np.clip(sharp, 0, 255).astype(np.uint8)
-    mf = (cv2.GaussianBlur(mask, (0, 0), 1.0).astype(np.float32) / 255.0)[..., None]
-    out = (sharp.astype(np.float32) * mf + out.astype(np.float32) * (1.0 - mf)).astype(np.uint8)
-    out[keep] = cleaned[keep]
+    # 人物右手黑袍約在畫面左中
+    x0, x1 = int(w * 0.16), int(w * 0.40)
+    yu0, yu1 = int(h * 0.36), int(h * 0.70)
+    yl0 = int(h * 0.78)
+
+    upper = out[yu0:yu1, x0:x1]
+    lab_u = cv2.cvtColor(upper, cv2.COLOR_BGR2LAB).astype(np.float32)
+    # 取真正偏黑／深藍的像素當參考（避開蓮花畫、棕袈裟）
+    Lu, au, bu = lab_u[:, :, 0], lab_u[:, :, 1], lab_u[:, :, 2]
+    dark_u = (Lu < 48) & (np.abs(au - 128) < 18) & ((bu - au) < 10)
+    if int(dark_u.sum()) < 40:
+        dark_u = (Lu < 60) & ((bu - au) < 12)
+    if int(dark_u.sum()) < 20:
+        return out
+    mu = lab_u[dark_u].mean(axis=0)  # L,a,b
+    # 結構樣本：上半黑袍
+    sample_ys, sample_xs = np.where(dark_u)
+    lower = out[yl0:h, x0:x1]
+    lab_l = cv2.cvtColor(lower, cv2.COLOR_BGR2LAB).astype(np.float32)
+    Ll, al, bl = lab_l[:, :, 0], lab_l[:, :, 1], lab_l[:, :, 2]
+    # 棕袈裟／木桌高光不碰
+    is_brown = ((bl - al) > 8) & (Ll > 32) & (Ll < 95)
+    is_bright = Ll > 85
+    # 該變黑：偏亮／偏棕灰／髒色，但仍在袍區亮度範圍
+    need = (~is_brown) & (~is_bright) & (
+        (Ll > mu[0] + 6) | (np.abs(al - mu[1]) > 5) | (np.abs(bl - mu[2]) > 5) | ((bl - al) > 2)
+    )
+    # 也包含已偏暗但色相不對的泥色
+    need |= (~is_brown) & (~is_bright) & (Ll < 70) & ((bl - al) > 1.5)
+    if not np.any(need):
+        return out
+
+    fixed = lab_l.copy()
+    # 先對齊均值
+    fixed[:, :, 0][need] = np.clip(Ll[need] + (mu[0] - float(Ll[need].mean())), 0, 255)
+    fixed[:, :, 1][need] = np.clip(al[need] + (mu[1] - float(al[need].mean())), 0, 255)
+    fixed[:, :, 2][need] = np.clip(bl[need] + (mu[2] - float(bl[need].mean())), 0, 255)
+    # 再壓到接近上半黑（避免仍偏亮）
+    fixed[:, :, 0][need] = np.clip(fixed[:, :, 0][need] * 0.35 + mu[0] * 0.65, 0, mu[0] + 12)
+    bgr_fix = cv2.cvtColor(np.clip(fixed, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+
+    # 同 x 從上半黑袍借一點紋理
+    tex = lower.copy()
+    lh, lw = lower.shape[:2]
+    for yy, xx in zip(*np.where(need)):
+        j = int(sample_ys[np.argmin(np.abs(sample_xs - xx))])
+        sy = int(sample_ys[np.clip(j, 0, len(sample_ys) - 1)])
+        sx = int(sample_xs[np.clip(j, 0, len(sample_xs) - 1)])
+        # 在 upper 內的相對座標
+        tex[yy, xx] = upper[sy, sx]
+    # 色＋紋混合
+    mf = need.astype(np.float32)
+    mf = cv2.GaussianBlur(mf, (0, 0), 1.2)
+    mf = (mf / max(mf.max(), 1e-6))[..., None]
+    blended = (
+        bgr_fix.astype(np.float32) * 0.55 + tex.astype(np.float32) * 0.45
+    )
+    lower2 = (blended * mf + lower.astype(np.float32) * (1.0 - mf)).astype(np.uint8)
+    out[yl0:h, x0:x1] = lower2
     return out
 
 
@@ -200,36 +286,39 @@ def inpaint_frame(bgr: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, str]:
 
 
 def process_frame(frame: np.ndarray, frame_idx: int = 0) -> tuple[np.ndarray, str]:
-    """R8：R3 LaMa 袍字幕 → 右貼回原片 → 左木紋還原。"""
+    """R9：R3 LaMa 袍字幕 → 右原片 → 左櫃重繪貼回 → 右手黑袍下半統一。"""
     del frame_idx
     h, w = frame.shape[:2]
     left_m = _left_title_mask(frame)
     sub_m = _subtitle_mask_r3(frame)
+    # 字幕／左字送 LaMa；右永不進遮罩
     mask = cv2.bitwise_or(left_m, sub_m)
     mask[:, int(w * 0.86) :] = 0
 
     cleaned, backend = inpaint_frame(frame, mask)
     cleaned = _fix_lama_size(cleaned, h, w)
 
-    # 非遮罩回原片（保住中間／右細節）
     keep = mask == 0
     cleaned[keep] = frame[keep]
-
-    # 右邊整片原片
     cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
 
-    # 左紋理還原（在 LaMa 結果上補強斜面木紋）
-    left_boost = _left_texture_boost_mask(frame)
-    left_boost[:, int(w * 0.16) :] = 0
-    cleaned = restore_left_wood_texture(frame, cleaned, left_boost)
+    # 左櫃：整帶重繪斜面木紋（依原片色／亮度）
+    cleaned = redraw_left_cabinet(frame, cleaned)
 
-    # 再鎖一次右＋非字區
-    cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
-    protect = (sub_m == 0) & (left_boost == 0)
+    # 右手黑袍下半與上半同色
+    cleaned = unify_black_sleeve(cleaned)
+
+    # 右再鎖；字幕／左櫃區不回原片
+    left_band = np.zeros((h, w), np.uint8)
+    left_band[:, : int(w * 0.155)] = 255
+    protect = (sub_m == 0) & (left_band == 0)
     cleaned[protect] = frame[protect]
     cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
+    # 黑袍修復在 protect 之後會被原片字幕蓋回 → 再修一次黑袍
+    cleaned = unify_black_sleeve(cleaned)
+    cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
 
-    return cleaned, f"{backend}+r8_r3robe_rightorig_lefttex"
+    return cleaned, f"{backend}+r9_leftredraw_blackfix"
 
 
 def clean_video_overlays(
