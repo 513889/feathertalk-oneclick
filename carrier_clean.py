@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """集數載體去字卡（標題／字幕）→ 可當推論 A。
 
-第七／八輪策略（尊重斜面透視）：
-- 右書櫃：預設完全不動（除非確認黃字豎排）
-- 左櫃：只抹字，用斜面鄰域複製還原（禁止正面貼圖／避免 LaMa 亂補透視）
-- 底字幕：LaMa 去字 → 袍下半對齊上半並略偏暗
+第八輪（回到 R3 袍 + 右原片 + 左紋理）：
+- 袍／底字幕：沿用 R3 LaMa（不另做亮暗硬調）
+- 右邊：整片貼回原片（書櫃斜面完全不動）
+- 左邊：只抹黃／白豎字（不用整條 force），讓斜面木紋自己留下再補洞
 
-後端：FT_INPAINT_BACKEND=lama|propainter|opencv|auto（auto=lama，僅用於字幕）
+後端：FT_INPAINT_BACKEND=lama|propainter|opencv|auto
 開關：FT_CLEAN_CATALOG_A=1 或 clean_overlays=True
 """
 from __future__ import annotations
@@ -34,7 +34,7 @@ def preferred_backend() -> str:
 
 
 def _left_title_mask(bgr: np.ndarray) -> np.ndarray:
-    """左側豎字（黃／白），盡量貼字形，少膨脹以保留斜面木紋引導。"""
+    """左側豎字（黃／白）— 貼字形，保留斜面木紋引導。"""
     h, w = bgr.shape[:2]
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     yellow = cv2.bitwise_or(
@@ -46,170 +46,113 @@ def _left_title_mask(bgr: np.ndarray) -> np.ndarray:
         cv2.inRange(hsv, (0, 0, 150), (180, 45, 255)),
     )
     left = np.zeros((h, w), np.uint8)
-    left[:, 0 : int(w * 0.155)] = 255
+    left[:, 0 : int(w * 0.16)] = 255
     m = cv2.bitwise_and(cv2.bitwise_or(yellow, white), left)
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=1)
-    m = cv2.dilate(m, k, iterations=1)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=2)
+    m = cv2.dilate(m, k, iterations=2)
     return m
 
 
-def _right_title_mask(bgr: np.ndarray) -> np.ndarray:
-    """右側僅在「明確黃字豎排」時才動；書櫃原片預設全保留。"""
+def _subtitle_mask_r3(bgr: np.ndarray) -> np.ndarray:
+    """R3 風格底字幕遮罩（袍面去字用）。"""
     h, w = bgr.shape[:2]
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    # 只要黃，不要白（書脊／反光常被誤判）
-    yellow = cv2.bitwise_or(
-        cv2.inRange(hsv, (18, 90, 140), (40, 255, 255)),
-        cv2.inRange(hsv, (15, 70, 160), (42, 255, 255)),
-    )
-    right = np.zeros((h, w), np.uint8)
-    right[int(h * 0.02) : int(h * 0.70), int(w * 0.92) : w] = 255
-    m = cv2.bitwise_and(yellow, right)
-    # 需要有一定垂直連通才當字，否則當書脊雜訊
-    if int(cv2.countNonZero(m)) < 80:
-        return np.zeros((h, w), np.uint8)
-    num, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
-    keep = np.zeros_like(m)
-    for i in range(1, num):
-        x, y, bw, bh, area = stats[i]
-        if area < 40:
-            continue
-        if bh >= max(18, int(bw * 1.6)):  # 豎長
-            keep[labels == i] = 255
-    if int(cv2.countNonZero(keep)) < 80:
-        return np.zeros((h, w), np.uint8)
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    return cv2.dilate(keep, k, iterations=1)
-
-
-def _subtitle_mask(bgr: np.ndarray) -> np.ndarray:
-    """底字幕：只蓋中央袍面，避開左右斜櫃。"""
-    h, w = bgr.shape[:2]
-    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
-    white = cv2.bitwise_or(
-        cv2.inRange(hsv, (0, 0, 170), (180, 90, 255)),
-        cv2.inRange(hsv, (0, 0, 145), (180, 45, 255)),
-    )
+    white = cv2.inRange(hsv, (0, 0, 185), (180, 70, 255))
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    edges = cv2.dilate(cv2.Canny(gray, 50, 150), np.ones((3, 3), np.uint8), iterations=1)
-    bright = cv2.inRange(gray, 185, 255)
-    # 中央帶，避開左右櫃
-    x0, x1 = int(w * 0.26), int(w * 0.74)
+    edges = cv2.dilate(cv2.Canny(gray, 60, 160), np.ones((3, 3), np.uint8), iterations=1)
+    bright = cv2.inRange(gray, 195, 255)
     bottom = np.zeros((h, w), np.uint8)
-    bottom[int(h * 0.86) : h, x0:x1] = 255
-    text = cv2.bitwise_and(cv2.bitwise_or(white, cv2.bitwise_and(bright, edges)), bottom)
-    text = cv2.dilate(text, np.ones((7, 7), np.uint8), iterations=2)
+    bottom[int(h * 0.86) : h, int(w * 0.12) : int(w * 0.88)] = 255
+    textish = cv2.bitwise_and(cv2.bitwise_or(white, cv2.bitwise_and(bright, edges)), bottom)
+    # R3 會把底帶也納入 bands；再補一條力保字幕區清乾淨
     force = np.zeros((h, w), np.uint8)
-    force[int(h * 0.905) : int(h * 0.995), int(w * 0.30) : int(w * 0.70)] = 255
-    m = cv2.bitwise_or(text, force)
-    # 再保險：左右 18% 永不進字幕遮罩
-    m[:, : int(w * 0.18)] = 0
-    m[:, int(w * 0.82) :] = 0
+    force[int(h * 0.90) : h, int(w * 0.18) : int(w * 0.82)] = 255
+    m = cv2.bitwise_or(textish, force)
+    # 絕不碰到左右櫃
+    m[:, : int(w * 0.16)] = 0
+    m[:, int(w * 0.86) :] = 0
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=2)
+    m = cv2.dilate(m, k, iterations=3)
+    return m
+
+
+def _left_texture_boost_mask(bgr: np.ndarray) -> np.ndarray:
+    """左櫃：字遮罩略膨，供紋理還原（仍遠小於 R3 整條 force）。"""
+    m = _left_title_mask(bgr)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
-    return cv2.dilate(cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=1), k, iterations=1)
+    return cv2.dilate(m, k, iterations=1)
 
 
 def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
-    return cv2.bitwise_or(
-        _subtitle_mask(bgr),
-        cv2.bitwise_or(_left_title_mask(bgr), _right_title_mask(bgr)),
-    )
-
-
-def slant_restore_region(bgr: np.ndarray, mask: np.ndarray, *, bias_x: int = 1) -> np.ndarray:
-    """斜面櫃還原：薄遮罩 TELEA／NS，讓原斜面木紋自己長進去（禁正面貼圖）。"""
-    del bias_x
-    if int(mask.sum()) == 0:
-        return bgr
-    m = (mask > 0).astype(np.uint8) * 255
-    out = cv2.inpaint(bgr, m, 5, cv2.INPAINT_TELEA)
-    out = cv2.inpaint(out, m, 3, cv2.INPAINT_NS)
-    keep = mask == 0
-    out[keep] = bgr[keep]
-    return out
-
-
-def restore_robe_from_upper(bgr: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """字幕區袍面：同 x 從上半袍借紋理，避免 LaMa 補出過亮色塊。"""
-    if int(mask.sum()) == 0:
-        return bgr
+    """R8：左字 + R3 字幕；右永遠不進遮罩。"""
     h, w = bgr.shape[:2]
-    out = bgr.copy()
-    ys, xs = np.where(mask > 0)
-    y_min = int(ys.min())
-    src_y0 = max(0, y_min - int(h * 0.16))
-    src_y1 = max(src_y0 + 4, y_min - 2)
-    span = src_y1 - src_y0
-    for y, x in zip(ys.tolist(), xs.tolist()):
-        sy = src_y0 + ((y - y_min) % span)
-        # 微左右抖動，減少直紋感
-        sx = int(np.clip(x + ((y + x) % 3) - 1, 0, w - 1))
-        if mask[sy, sx] == 0:
-            out[y, x] = bgr[sy, sx]
-        elif mask[sy, x] == 0:
-            out[y, x] = bgr[sy, x]
-        else:
-            out[y, x] = bgr[src_y0, x]
-    # 輕模糊遮罩內，貼合布料
-    blur = cv2.GaussianBlur(out, (0, 0), 0.8)
-    mf = (cv2.GaussianBlur(mask, (0, 0), 1.0).astype(np.float32) / 255.0)[..., None]
-    out = (blur.astype(np.float32) * mf + out.astype(np.float32) * (1.0 - mf)).astype(np.uint8)
-    out[mask == 0] = bgr[mask == 0]
-    return out
+    m = cv2.bitwise_or(_left_title_mask(bgr), _subtitle_mask_r3(bgr))
+    m[:, int(w * 0.86) :] = 0
+    return m
 
 
-def match_robe_lighting(original: np.ndarray, cleaned: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """袍下半硬對齊上半：目標 = 上半 L − 10，硬貼後只羽化邊緣。"""
-    del original
+def _fix_lama_size(arr: np.ndarray, h: int, w: int) -> np.ndarray:
+    if arr.shape[0] == h and arr.shape[1] == w:
+        return arr
+    sh, sw = arr.shape[:2]
+    y0 = max(0, (sh - h) // 2)
+    x0 = max(0, (sw - w) // 2)
+    crop = arr[y0 : y0 + h, x0 : x0 + w]
+    if crop.shape[0] == h and crop.shape[1] == w:
+        return crop
+    return cv2.resize(arr, (w, h), interpolation=cv2.INTER_LINEAR)
+
+
+def restore_left_wood_texture(original: np.ndarray, cleaned: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """左斜面木紋還原：同柱上下借色 + 往內側推進，殘洞 TELEA。"""
     if int(mask.sum()) == 0:
         return cleaned
     h, w = cleaned.shape[:2]
     out = cleaned.copy()
-    lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB).astype(np.float32)
-
-    uy0, uy1 = int(h * 0.52), int(h * 0.78)
-    ux0, ux1 = int(w * 0.30), int(w * 0.70)
-    upper = np.zeros((h, w), np.uint8)
-    upper[uy0:uy1, ux0:ux1] = 255
-    upper = cv2.bitwise_and(upper, cv2.bitwise_not(mask))
-    if int(upper.sum()) < 200:
-        ys = np.where(mask > 0)[0]
-        y0 = int(ys.min()) if len(ys) else int(h * 0.85)
-        upper = np.zeros((h, w), np.uint8)
-        upper[max(0, y0 - int(h * 0.12)) : y0, ux0:ux1] = 255
-
-    m = mask > 0
-    u = upper > 0
-    mu_u = float(lab[:, :, 0][u].mean())
-    mu_m = float(lab[:, :, 0][m].mean())
-    target = mu_u - 10.0
-    lab[:, :, 0][m] = np.clip(lab[:, :, 0][m] + (target - mu_m), 0, 255)
-    for c in (1, 2):
-        mu_uc = float(lab[:, :, c][u].mean())
-        mu_mc = float(lab[:, :, c][m].mean())
-        lab[:, :, c][m] = np.clip(lab[:, :, c][m] + (mu_uc - mu_mc), 0, 255)
-
-    matched = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
-    hard = out.copy()
-    hard[m] = matched[m]
-    # 只羽化遮罩邊緣，避免中心亮度被軟混合拉回
-    edge = cv2.subtract(cv2.dilate(mask, np.ones((3, 3), np.uint8), 1), cv2.erode(mask, np.ones((3, 3), np.uint8), 1))
-    if int(edge.sum()) > 0:
-        ef = cv2.GaussianBlur(edge, (0, 0), 1.0).astype(np.float32) / 255.0
-        ef = ef[..., None]
-        hard = (matched.astype(np.float32) * ef + hard.astype(np.float32) * (1.0 - ef)).astype(np.uint8)
-        hard[m & (edge == 0)] = matched[m & (edge == 0)]
-    return hard
-
-
-def _gentle_sharpen_masked(bgr: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    if int(mask.sum()) == 0:
-        return bgr
-    sharp = cv2.addWeighted(bgr, 1.2, cv2.GaussianBlur(bgr, (0, 0), 1.0), -0.2, 0)
+    m = (mask > 0).astype(np.uint8)
+    # 優先用「已去字但仍在左區」的 cleaned 當基底；缺洞再從 original 乾淨柱借
+    base = cleaned.copy()
+    ys, xs = np.where(m > 0)
+    for x in np.unique(xs):
+        clean_y = np.where(m[:, x] == 0)[0]
+        # 也接受右鄰柱（更靠畫面內、常較乾淨）
+        x_in = min(w - 1, x + 3)
+        clean_in = np.where(m[:, x_in] == 0)[0]
+        for y in np.where(m[:, x] > 0)[0]:
+            donors = []
+            if clean_y.size:
+                j = int(np.argmin(np.abs(clean_y.astype(np.int32) - y)))
+                donors.append(base[clean_y[j], x])
+            if clean_in.size:
+                j = int(np.argmin(np.abs(clean_in.astype(np.int32) - y)))
+                donors.append(base[clean_in[j], x_in])
+            if donors:
+                out[y, x] = np.median(np.stack(donors, axis=0), axis=0).astype(np.uint8)
+                m[y, x] = 0
+    # 往內側推進
+    cur_m = m.copy()
+    for _ in range(24):
+        donor = np.roll(out, -1, axis=1)
+        donor_ok = np.roll((cur_m == 0).astype(np.uint8), -1, axis=1)
+        take = (cur_m > 0) & (donor_ok > 0)
+        if not np.any(take):
+            break
+        out[take] = donor[take]
+        cur_m[take] = 0
+    if int(cur_m.sum()) > 0:
+        out = cv2.inpaint(out, (cur_m * 255).astype(np.uint8), 5, cv2.INPAINT_TELEA)
+    # 非左字區回 cleaned（袍等已由 R3 LaMa 決定）
+    keep = mask == 0
+    out[keep] = cleaned[keep]
+    # 輕銳化左補區
+    sharp = cv2.addWeighted(out, 1.2, cv2.GaussianBlur(out, (0, 0), 1.0), -0.2, 0)
     sharp = np.clip(sharp, 0, 255).astype(np.uint8)
-    m = (cv2.GaussianBlur(mask, (0, 0), 1.0).astype(np.float32) / 255.0)[..., None]
-    return (sharp.astype(np.float32) * m + bgr.astype(np.float32) * (1.0 - m)).astype(np.uint8)
+    mf = (cv2.GaussianBlur(mask, (0, 0), 1.0).astype(np.float32) / 255.0)[..., None]
+    out = (sharp.astype(np.float32) * mf + out.astype(np.float32) * (1.0 - mf)).astype(np.uint8)
+    out[keep] = cleaned[keep]
+    return out
 
 
 _LAMA = None
@@ -236,7 +179,7 @@ def _get_lama():
         return None
 
 
-def inpaint_lama(bgr: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, str]:
+def inpaint_frame(bgr: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, str]:
     if int(mask.sum()) == 0:
         return bgr, "none"
     lama = _get_lama()
@@ -257,31 +200,36 @@ def inpaint_lama(bgr: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, str]:
 
 
 def process_frame(frame: np.ndarray, frame_idx: int = 0) -> tuple[np.ndarray, str]:
-    """單幀：左斜面還原、右盡量原片、字幕 LaMa、袍下半偏暗對齊上半。"""
+    """R8：R3 LaMa 袍字幕 → 右貼回原片 → 左木紋還原。"""
     del frame_idx
     h, w = frame.shape[:2]
     left_m = _left_title_mask(frame)
-    right_m = _right_title_mask(frame)
-    sub_m = _subtitle_mask(frame)
+    sub_m = _subtitle_mask_r3(frame)
+    mask = cv2.bitwise_or(left_m, sub_m)
+    mask[:, int(w * 0.86) :] = 0
 
-    out = frame.copy()
-    # 左右：薄遮罩 inpaint（保斜面）；右無黃字則完全不動
-    if int(left_m.sum()) > 0:
-        out = slant_restore_region(out, left_m, bias_x=+1)
-    if int(right_m.sum()) > 0:
-        out = slant_restore_region(out, right_m, bias_x=-1)
-    out[:, int(w * 0.88) :] = frame[:, int(w * 0.88) :]
+    cleaned, backend = inpaint_frame(frame, mask)
+    cleaned = _fix_lama_size(cleaned, h, w)
 
-    # 字幕／袍：同上半袍借紋理（不用 LaMa，避免過亮色塊）
-    out = restore_robe_from_upper(out, sub_m)
-    out = match_robe_lighting(frame, out, sub_m)
+    # 非遮罩回原片（保住中間／右細節）
+    keep = mask == 0
+    cleaned[keep] = frame[keep]
 
-    protect = (sub_m == 0) & (left_m == 0)
-    out[protect] = frame[protect]
-    out[:, int(w * 0.88) :] = frame[:, int(w * 0.88) :]
+    # 右邊整片原片
+    cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
 
-    out = _gentle_sharpen_masked(out, left_m)
-    return out, "robe_upper_clone+slant_telea"
+    # 左紋理還原（在 LaMa 結果上補強斜面木紋）
+    left_boost = _left_texture_boost_mask(frame)
+    left_boost[:, int(w * 0.16) :] = 0
+    cleaned = restore_left_wood_texture(frame, cleaned, left_boost)
+
+    # 再鎖一次右＋非字區
+    cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
+    protect = (sub_m == 0) & (left_boost == 0)
+    cleaned[protect] = frame[protect]
+    cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
+
+    return cleaned, f"{backend}+r8_r3robe_rightorig_lefttex"
 
 
 def clean_video_overlays(
@@ -332,7 +280,7 @@ def clean_video_overlays(
     assert ff.stdin is not None
     limit = int(max_sec * fps) if max_sec else None
     idx = 0
-    used = {"lama": 0, "opencv": 0, "none": 0, "lama+slant_restore": 0, "opencv+slant_restore": 0}
+    used: dict[str, int] = {}
     backend_note = ""
     try:
         while True:
