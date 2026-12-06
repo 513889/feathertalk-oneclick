@@ -10,7 +10,7 @@ $env:FT_PROPAINTER_PYTHON = $py
 $env:FT_INPAINT_BACKEND = 'propainter'
 $env:PYTHONPATH = ((Join-Path $root '_deps_lama') + ';' + $pp)
 
-$out = Join-Path $root '_qc_erase_round4b'
+$out = Join-Path $root '_qc_erase_round4c'
 $qc = Join-Path $root '_qc_frames'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $src = Join-Path $root '_qc_erase_round2\src_3s.mp4'

@@ -53,20 +53,23 @@ def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
         cv2.inRange(hsv, (15, 70, 120), (45, 255, 255)),
         cv2.inRange(hsv, (10, 40, 160), (50, 255, 255)),
     )
-    white = cv2.inRange(hsv, (0, 0, 185), (180, 70, 255))
+    # 含描邊／略灰的白字（純 V>=185 會漏黑邊，袍面會留鬼影）
+    white = cv2.bitwise_or(
+        cv2.inRange(hsv, (0, 0, 175), (180, 80, 255)),
+        cv2.inRange(hsv, (0, 0, 150), (180, 40, 255)),
+    )
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-    edges = cv2.dilate(cv2.Canny(gray, 60, 160), np.ones((3, 3), np.uint8), iterations=1)
-    bright = cv2.inRange(gray, 200, 255)
     left = np.zeros((h, w), np.uint8)
     left[:, 0 : int(w * 0.155)] = 255
     bottom = np.zeros((h, w), np.uint8)
-    bottom[int(h * 0.90) : h, int(w * 0.15) : int(w * 0.85)] = 255
+    bottom[int(h * 0.88) : h, int(w * 0.12) : int(w * 0.88)] = 255
     right = np.zeros((h, w), np.uint8)
     right[int(h * 0.05) : int(h * 0.70), int(w * 0.93) : w] = 255
     # 左側：黃／白字為主（避免把木紋邊緣當字）
     left_text = cv2.bitwise_and(cv2.bitwise_or(yellow, white), left)
-    # 底字幕：只要白字，不用 bright∩edges（易吃到袍褶高光）
+    # 底字幕：白字 + 輕微膨脹吃掉描邊
     bottom_text = cv2.bitwise_and(white, bottom)
+    bottom_text = cv2.dilate(bottom_text, np.ones((5, 5), np.uint8), iterations=2)
     # 右側豎字：只取黃字（避免書櫃書脊被當白字抹掉）
     right_text = cv2.bitwise_and(yellow, right)
     textish = cv2.bitwise_or(left_text, cv2.bitwise_or(bottom_text, right_text))
