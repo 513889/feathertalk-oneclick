@@ -132,58 +132,51 @@ def _sample_left_wood_colors(original: np.ndarray, x1: int) -> tuple[np.ndarray,
 
 
 def redraw_left_cabinet(original: np.ndarray, cleaned: np.ndarray) -> np.ndarray:
-    """依斜度／亮度／色彩重繪左櫃豎向木紋並貼回。"""
+    """左櫃：原片斜面為底，只對黃／白字洞做 TELEA／NS，再淡混合成木紋補殘。"""
     h, w = cleaned.shape[:2]
     x1 = int(w * 0.155)
-    base, hi, lo = _sample_left_wood_colors(original, x1)
-    canvas = np.zeros((h, x1, 3), np.float32)
-    # 更明顯斜度：上窄視覺、線條隨 y 右傾
-    slant = 18.0
-    n_slats = max(11, x1 // 8)
-    spacing = x1 / float(n_slats)
-    xs = np.arange(x1, dtype=np.float32)[None, :]
-    ys = np.arange(h, dtype=np.float32)[:, None]
-    yn = ys / max(h - 1, 1)
-    # 透視：越往下板縫越往右，且略變密
-    local = (xs - yn * slant) % (spacing * (1.0 - 0.08 * yn))
-    sp = spacing * (1.0 - 0.08 * yn)
-    edge = np.minimum(local, sp - local)
-    groove_w = np.maximum(1.0, sp * 0.12)
-    face = np.clip(edge / groove_w, 0.0, 1.0)
-    # 右緣（靠近畫面內）略暗，模擬斜面進深
-    depth = 0.88 + 0.20 * (1.0 - xs / max(x1 - 1, 1))
-    vshade = (0.90 + 0.18 * (1.0 - yn)) * depth
-    rng = np.random.RandomState(20261206)
-    grain = rng.normal(0.0, 5.0, size=(h, x1)).astype(np.float32)
-    # 細豎紋
-    fine = 3.0 * np.sin(xs * 1.7 + yn * 2.0)
-    for c in range(3):
-        face_col = lo[c] + (hi[c] - lo[c]) * (face ** 0.85)
-        mid = base[c] * 0.30 + face_col * 0.70
-        canvas[:, :, c] = np.clip(mid * vshade + grain + fine, 0, 255)
-    synth = canvas.astype(np.uint8)
-    synth = cv2.addWeighted(synth, 1.25, cv2.GaussianBlur(synth, (0, 0), 0.8), -0.25, 0)
-    synth = np.clip(synth, 0, 255).astype(np.uint8)
-
     out = cleaned.copy()
-    # 只在「原片左字遮罩」處貼合成木紋；非字區保留原片斜面真紋理
-    text_m = _left_title_mask(original)
-    text_m = text_m[:, :x1]
-    y_wall_end = int(h * 0.84)
-    alpha = (text_m > 0).astype(np.float32)
-    alpha[y_wall_end:, :] = 0
-    alpha = cv2.GaussianBlur(alpha, (0, 0), 1.2)
-    # 非字區：直接貼回原片左櫃（真斜面）
-    out[:, :x1] = original[:, :x1]
-    a3 = alpha[..., None]
-    out[:, :x1] = (
-        synth.astype(np.float32) * a3 + out[:, :x1].astype(np.float32) * (1.0 - a3)
-    ).astype(np.uint8)
+    left = original[:, :x1].copy()
+    text_m = _left_title_mask(original)[:, :x1]
+    if int(text_m.sum()) == 0:
+        out[:, :x1] = left
+        return out
+    filled = cv2.inpaint(left, text_m, 6, cv2.INPAINT_TELEA)
+    filled = cv2.inpaint(filled, text_m, 4, cv2.INPAINT_NS)
+    # 殘字／過亮處用合成木紋補
+    base, hi, lo = _sample_left_wood_colors(original, x1)
+    hsv = cv2.cvtColor(filled, cv2.COLOR_BGR2HSV)
+    resid = cv2.bitwise_or(
+        cv2.inRange(hsv, (12, 40, 100), (50, 255, 255)),
+        cv2.inRange(hsv, (0, 0, 175), (180, 80, 255)),
+    )
+    resid = cv2.bitwise_and(resid, (text_m > 0).astype(np.uint8) * 255)
+    if int(resid.sum()) > 0:
+        slant, n_slats = 16.0, max(11, x1 // 8)
+        spacing = x1 / float(n_slats)
+        xs = np.arange(x1, dtype=np.float32)[None, :]
+        ys = np.arange(h, dtype=np.float32)[:, None]
+        yn = ys / max(h - 1, 1)
+        local = (xs - yn * slant) % (spacing * (1.0 - 0.06 * yn))
+        sp = spacing * (1.0 - 0.06 * yn)
+        edge = np.minimum(local, sp - local)
+        face = np.clip(edge / np.maximum(1.0, sp * 0.12), 0.0, 1.0)
+        depth = 0.88 + 0.20 * (1.0 - xs / max(x1 - 1, 1))
+        vshade = (0.90 + 0.16 * (1.0 - yn)) * depth
+        rng = np.random.RandomState(20261206)
+        grain = rng.normal(0.0, 4.0, size=(h, x1)).astype(np.float32)
+        synth = np.zeros((h, x1, 3), np.float32)
+        for c in range(3):
+            face_col = lo[c] + (hi[c] - lo[c]) * (face ** 0.85)
+            synth[:, :, c] = np.clip((base[c] * 0.3 + face_col * 0.7) * vshade + grain, 0, 255)
+        a = (cv2.dilate(resid, np.ones((3, 3), np.uint8), 1).astype(np.float32) / 255.0)[..., None]
+        filled = (synth * a + filled.astype(np.float32) * (1.0 - a)).astype(np.uint8)
+    out[:, :x1] = filled
     return out
 
 
 def unify_black_sleeve(cleaned: np.ndarray, original: np.ndarray | None = None) -> np.ndarray:
-    """人物右手黑袍下半：沿原片袖形，同上半黑袖無縫借紋（不填死黑方塊）。"""
+    """人物右手黑袍下半：整帶同上半黑袖借紋，清掉殘字／灰塊。"""
     h, w = cleaned.shape[:2]
     out = cleaned.copy()
     src = original if original is not None else cleaned
@@ -202,35 +195,32 @@ def unify_black_sleeve(cleaned: np.ndarray, original: np.ndarray | None = None) 
     sample_ys, sample_xs = np.where(dark)
     ref_c = out[yu0:yu1, x0:x1]
 
-    # 下半要修的形狀：原片同區偏暗（字是白的，不會進 mask）∪ cleaned 被弄髒的灰區
-    orig_l = src[yl0:h, x0:x1]
-    lab_o = cv2.cvtColor(orig_l, cv2.COLOR_BGR2LAB).astype(np.float32)
     lower = out[yl0:h, x0:x1]
+    lh, lw = lower.shape[:2]
+    # 整帶重貼（此 ROI 已避開木桌），再排除桌緣極端高光
     lab_l = cv2.cvtColor(lower, cv2.COLOR_BGR2LAB).astype(np.float32)
-    sleeve_shape = lab_o[:, :, 0] < 55
-    dirty = (lab_l[:, :, 0] > mu[0] + 8) & (lab_l[:, :, 0] < 95)
-    need = sleeve_shape | dirty
-    need &= lab_l[:, :, 0] < 100
+    need = lab_l[:, :, 0] < 130
     if not np.any(need):
         return out
 
-    tex = lower.copy()
-    for yy, xx in zip(*np.where(need)):
+    tex = np.zeros_like(lower)
+    for xx in range(lw):
         j = int(np.argmin(np.abs(sample_xs.astype(np.int32) - xx)))
-        tex[yy, xx] = ref_c[int(sample_ys[j]), int(sample_xs[j])]
+        sx = int(sample_xs[j])
+        dark_rows = sample_ys[sample_xs == sx]
+        if dark_rows.size == 0:
+            dark_rows = sample_ys
+        for yy in range(lh):
+            tex[yy, xx] = ref_c[int(dark_rows[yy % len(dark_rows)]), sx]
+
     lab_t = cv2.cvtColor(tex, cv2.COLOR_BGR2LAB).astype(np.float32)
-    # 輕拉色相／亮度靠上半，保留皺褶對比
     for c in range(3):
-        lab_t[:, :, c][need] = np.clip(
-            lab_t[:, :, c][need] * 0.55 + float(mu[c]) * 0.45,
-            0,
-            255,
-        )
-    lab_t[:, :, 0][need] = np.clip(lab_t[:, :, 0][need], 0, float(mu[0]) + 10)
+        lab_t[:, :, c][need] = np.clip(lab_t[:, :, c][need] * 0.5 + float(mu[c]) * 0.5, 0, 255)
+    lab_t[:, :, 0][need] = np.clip(lab_t[:, :, 0][need], 0, float(mu[0]) + 8)
     fixed = cv2.cvtColor(np.clip(lab_t, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
     mf = need.astype(np.float32)
-    mf = cv2.GaussianBlur(mf, (0, 0), 1.0)
+    mf = cv2.GaussianBlur(mf, (0, 0), 0.7)
     mf = (mf / max(float(mf.max()), 1e-6))[..., None]
     out[yl0:h, x0:x1] = (
         fixed.astype(np.float32) * mf + lower.astype(np.float32) * (1.0 - mf)
@@ -313,7 +303,7 @@ def process_frame(frame: np.ndarray, frame_idx: int = 0) -> tuple[np.ndarray, st
     cleaned = unify_black_sleeve(cleaned, original=frame)
     cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
 
-    return cleaned, f"{backend}+r9d_leftorig_blackclone"
+    return cleaned, f"{backend}+r9e_left_telea_sleeve_clone"
 
 
 def clean_video_overlays(
