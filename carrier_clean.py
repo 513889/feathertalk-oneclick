@@ -62,14 +62,13 @@ def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
     bottom = np.zeros((h, w), np.uint8)
     bottom[int(h * 0.90) : h, int(w * 0.15) : int(w * 0.85)] = 255
     right = np.zeros((h, w), np.uint8)
-    right[int(h * 0.05) : int(h * 0.70), int(w * 0.91) : w] = 255
-    # 左側：黃／白字 + 高亮邊緣（不整條 force，避免櫃紋被抹）
-    left_text = cv2.bitwise_and(
-        cv2.bitwise_or(yellow, cv2.bitwise_or(white, cv2.bitwise_and(bright, edges))),
-        left,
-    )
-    bottom_text = cv2.bitwise_and(cv2.bitwise_or(white, cv2.bitwise_and(bright, edges)), bottom)
-    right_text = cv2.bitwise_and(cv2.bitwise_or(yellow, white), right)
+    right[int(h * 0.05) : int(h * 0.70), int(w * 0.93) : w] = 255
+    # 左側：黃／白字為主（避免把木紋邊緣當字）
+    left_text = cv2.bitwise_and(cv2.bitwise_or(yellow, white), left)
+    # 底字幕：只要白字，不用 bright∩edges（易吃到袍褶高光）
+    bottom_text = cv2.bitwise_and(white, bottom)
+    # 右側豎字：只取黃字（避免書櫃書脊被當白字抹掉）
+    right_text = cv2.bitwise_and(yellow, right)
     textish = cv2.bitwise_or(left_text, cv2.bitwise_or(bottom_text, right_text))
     textish = cv2.bitwise_and(textish, bands)
     k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
@@ -151,7 +150,7 @@ def clean_video_overlays(
                     max_sec=max_sec,
                     work_dir=Path(out_mp4).parent / "_propainter_work",
                     fp16=True,
-                    mask_dilation=2,
+                    mask_dilation=1,
                 )
             if want == "propainter":
                 raise RuntimeError("FT_INPAINT_BACKEND=propainter 但找不到 ProPainter 安裝")

@@ -105,16 +105,21 @@ def run_propainter(
     if n == 0:
         raise RuntimeError("沒有可處理幀")
 
-    # 1080p 對 16GB 太兇；短驗證／預設壓到可跑尺寸（可被參數覆寫）
-    if height < 0 and width < 0 and max(h, w) > 720:
-        # 保持比例，長邊 720 且可被 8 整除
+    # 僅當長邊 >960 才縮；960x540 等級維持原尺寸以保櫃紋／袍面細節
+    if height < 0 and width < 0 and max(h, w) > 960:
         if w >= h:
-            width = 720
-            height = max(8, (int(h * 720 / w) // 8) * 8)
+            width = 960
+            height = max(8, (int(h * 960 / w) // 8) * 8)
         else:
-            height = 720
-            width = max(8, (int(w * 720 / h) // 8) * 8)
+            height = 960
+            width = max(8, (int(w * 960 / h) // 8) * 8)
         log(f"ProPainter 為省顯存縮至 {width}x{height}（原 {w}x{h}）")
+    elif height < 0 and width < 0:
+        # 對齊 8 的倍數（ProPainter 需求），不額外縮小
+        width = max(8, (w // 8) * 8)
+        height = max(8, (h // 8) * 8)
+        if width != w or height != h:
+            log(f"ProPainter 對齊 8：{width}x{height}（原 {w}x{h}）")
 
     py = os.environ.get("FT_PROPAINTER_PYTHON", "").strip() or os.environ.get("FT_PYTHON", "") or "python"
     cmd = [
