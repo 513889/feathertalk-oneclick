@@ -7,16 +7,16 @@ git pull --ff-only origin main
 git rev-parse --short HEAD
 $env:FT_INPAINT_BACKEND = 'lama'
 $env:PYTHONPATH = (Join-Path $root '_deps_lama')
-$out = Join-Path $root '_qc_erase_round7c'
+$out = Join-Path $root '_qc_erase_round7d'
 $qc = Join-Path $root '_qc_frames'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 New-Item -ItemType Directory -Force -Path $qc | Out-Null
 $src = Join-Path $root '_qc_erase_round2\src_3s.mp4'
 Write-Output ('SRC=' + $src + ' exists=' + (Test-Path $src))
-Write-Output '=== round7c column-slant restore + hard robe darken ==='
+Write-Output '=== round7d robe-from-upper + thin-mask telea sides ==='
 & $py -u _demo_erase_round7.py --src $src --out $out --sec 3.0
 Get-ChildItem $out -Filter 'r7_*.jpg' | ForEach-Object {
-  $dest = Join-Path $qc ($_.Name -replace '^r7_','r7c_')
+  $dest = Join-Path $qc ($_.Name -replace '^r7_','r7d_')
   Copy-Item $_.FullName $dest -Force
   Copy-Item $_.FullName (Join-Path $qc $_.Name) -Force
 }
@@ -25,4 +25,4 @@ if (Test-Path (Join-Path $out 'metrics.json')) {
   Get-Content (Join-Path $out 'metrics.json') -Raw -Encoding UTF8
 }
 Get-ChildItem $out | ForEach-Object { Write-Output ($_.Name + ' ' + $_.Length) }
-Write-Output 'R7C_DONE'
+Write-Output 'R7D_DONE'

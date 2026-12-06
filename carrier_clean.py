@@ -118,46 +118,44 @@ def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
 
 
 def slant_restore_region(bgr: np.ndarray, mask: np.ndarray, *, bias_x: int = 1) -> np.ndarray:
-    """斜面櫃還原：同柱木紋上下借色＋往內側推進，最後 TELEA 補殘洞。"""
+    """斜面櫃還原：薄遮罩 TELEA／NS，讓原斜面木紋自己長進去（禁正面貼圖）。"""
+    del bias_x
+    if int(mask.sum()) == 0:
+        return bgr
+    m = (mask > 0).astype(np.uint8) * 255
+    out = cv2.inpaint(bgr, m, 5, cv2.INPAINT_TELEA)
+    out = cv2.inpaint(out, m, 3, cv2.INPAINT_NS)
+    keep = mask == 0
+    out[keep] = bgr[keep]
+    return out
+
+
+def restore_robe_from_upper(bgr: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """字幕區袍面：同 x 從上半袍借紋理，避免 LaMa 補出過亮色塊。"""
     if int(mask.sum()) == 0:
         return bgr
     h, w = bgr.shape[:2]
-    m = (mask > 0).astype(np.uint8)
     out = bgr.copy()
-    # 1) 同 x 柱：用最近的乾淨 y 填（保留豎向木紋／斜線連續）
-    ys, xs = np.where(m > 0)
-    for x in np.unique(xs):
-        col_mask = m[:, x] > 0
-        clean = np.where(m[:, x] == 0)[0]
-        if clean.size < 3:
-            continue
-        for y in np.where(col_mask)[0]:
-            j = int(np.argmin(np.abs(clean.astype(np.int32) - y)))
-            # 略往內側借一點，強化斜面連續
-            x2 = int(np.clip(x + (2 if bias_x >= 0 else -2), 0, w - 1))
-            if m[clean[j], x2] == 0:
-                out[y, x] = bgr[clean[j], x2]
-            else:
-                out[y, x] = bgr[clean[j], x]
-            m[y, x] = 0
-    # 2) 殘洞：往內側逐步推進
-    cur_m = m.copy()
-    for _ in range(28):
-        if bias_x >= 0:
-            donor = np.roll(out, -1, axis=1)
-            donor_ok = np.roll((cur_m == 0).astype(np.uint8), -1, axis=1)
+    ys, xs = np.where(mask > 0)
+    y_min = int(ys.min())
+    src_y0 = max(0, y_min - int(h * 0.16))
+    src_y1 = max(src_y0 + 4, y_min - 2)
+    span = src_y1 - src_y0
+    for y, x in zip(ys.tolist(), xs.tolist()):
+        sy = src_y0 + ((y - y_min) % span)
+        # 微左右抖動，減少直紋感
+        sx = int(np.clip(x + ((y + x) % 3) - 1, 0, w - 1))
+        if mask[sy, sx] == 0:
+            out[y, x] = bgr[sy, sx]
+        elif mask[sy, x] == 0:
+            out[y, x] = bgr[sy, x]
         else:
-            donor = np.roll(out, 1, axis=1)
-            donor_ok = np.roll((cur_m == 0).astype(np.uint8), 1, axis=1)
-        take = (cur_m > 0) & (donor_ok > 0)
-        if not np.any(take):
-            break
-        out[take] = donor[take]
-        cur_m[take] = 0
-    if int(cur_m.sum()) > 0:
-        out = cv2.inpaint(out, (cur_m * 255).astype(np.uint8), 4, cv2.INPAINT_TELEA)
-    keep = mask == 0
-    out[keep] = bgr[keep]
+            out[y, x] = bgr[src_y0, x]
+    # 輕模糊遮罩內，貼合布料
+    blur = cv2.GaussianBlur(out, (0, 0), 0.8)
+    mf = (cv2.GaussianBlur(mask, (0, 0), 1.0).astype(np.float32) / 255.0)[..., None]
+    out = (blur.astype(np.float32) * mf + out.astype(np.float32) * (1.0 - mf)).astype(np.uint8)
+    out[mask == 0] = bgr[mask == 0]
     return out
 
 
@@ -267,41 +265,23 @@ def process_frame(frame: np.ndarray, frame_idx: int = 0) -> tuple[np.ndarray, st
     sub_m = _subtitle_mask(frame)
 
     out = frame.copy()
-    # 左右：斜面鄰域還原（不用 LaMa，避免正面亂補）
+    # 左右：薄遮罩 inpaint（保斜面）；右無黃字則完全不動
     if int(left_m.sum()) > 0:
         out = slant_restore_region(out, left_m, bias_x=+1)
     if int(right_m.sum()) > 0:
         out = slant_restore_region(out, right_m, bias_x=-1)
-    else:
-        # 明確保證右書櫃像素＝原片
-        out[:, int(w * 0.88) :] = frame[:, int(w * 0.88) :]
+    out[:, int(w * 0.88) :] = frame[:, int(w * 0.88) :]
 
-    # 字幕：LaMa（或 opencv）
-    sub_cleaned, backend = inpaint_lama(out, sub_m)
-    # LaMa 常 pad 到 8 的倍數：置中裁回，避免拉伸改變光影
-    if sub_cleaned.shape[0] != h or sub_cleaned.shape[1] != w:
-        sh, sw = sub_cleaned.shape[:2]
-        y0 = max(0, (sh - h) // 2)
-        x0 = max(0, (sw - w) // 2)
-        crop = sub_cleaned[y0 : y0 + h, x0 : x0 + w]
-        if crop.shape[0] == h and crop.shape[1] == w:
-            sub_cleaned = crop
-        else:
-            sub_cleaned = cv2.resize(sub_cleaned, (w, h), interpolation=cv2.INTER_LINEAR)
-    # 只在字幕遮罩內採用
-    sm = sub_m > 0
-    out[sm] = sub_cleaned[sm]
-    # 非字幕／非左字區回原片（右已保證）
-    protect = (sub_m == 0) & (left_m == 0) & (right_m == 0)
-    out[protect] = frame[protect]
-    # 右再鎖一次
-    if int(right_m.sum()) == 0:
-        out[:, int(w * 0.88) :] = frame[:, int(w * 0.88) :]
-
+    # 字幕／袍：同上半袍借紋理（不用 LaMa，避免過亮色塊）
+    out = restore_robe_from_upper(out, sub_m)
     out = match_robe_lighting(frame, out, sub_m)
+
+    protect = (sub_m == 0) & (left_m == 0)
+    out[protect] = frame[protect]
+    out[:, int(w * 0.88) :] = frame[:, int(w * 0.88) :]
+
     out = _gentle_sharpen_masked(out, left_m)
-    note = f"{backend}+slant_restore"
-    return out, note
+    return out, "robe_upper_clone+slant_telea"
 
 
 def clean_video_overlays(
