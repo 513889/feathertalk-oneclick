@@ -40,16 +40,18 @@ def preferred_backend() -> str:
 
 
 def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
-    """左／右整帶重繪 + 底字幕清乾淨（第三輪底優化）。"""
+    """第三輪底：左櫃整帶重繪、右僅抹字、底字幕強制清乾淨。"""
     h, w = bgr.shape[:2]
     m = np.zeros((h, w), np.uint8)
 
-    # 左櫃：整帶重繪（含黃／白豎字區）
-    m[int(h * 0.01) : int(h * 0.96), 0 : int(w * 0.155)] = 255
-    # 右書櫃：整帶重繪（不追求還原書脊紋理）
-    m[int(h * 0.02) : int(h * 0.78), int(w * 0.88) : w] = 255
+    # 左櫃：整帶強制重繪（稍後用木紋橫向複製，避免 LaMa 糊帶）
+    m[int(h * 0.01) : int(h * 0.96), 0 : int(w * 0.15)] = 255
 
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    yellow = cv2.bitwise_or(
+        cv2.inRange(hsv, (15, 70, 120), (45, 255, 255)),
+        cv2.inRange(hsv, (10, 40, 160), (50, 255, 255)),
+    )
     white = cv2.bitwise_or(
         cv2.inRange(hsv, (0, 0, 170), (180, 90, 255)),
         cv2.inRange(hsv, (0, 0, 145), (180, 45, 255)),
@@ -58,13 +60,20 @@ def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
     edges = cv2.dilate(cv2.Canny(gray, 50, 150), np.ones((3, 3), np.uint8), iterations=1)
     bright = cv2.inRange(gray, 185, 255)
 
-    # 底字幕區：偵測白字／描邊 + 強制字幕帶（避免袍面留 1/3 字）
+    # 右書櫃：只抹黃／白豎字，不整帶重繪（避免毁掉書脊／盆栽）
+    right = np.zeros((h, w), np.uint8)
+    right[int(h * 0.02) : int(h * 0.75), int(w * 0.90) : w] = 255
+    right_text = cv2.bitwise_and(cv2.bitwise_or(yellow, white), right)
+    right_text = cv2.dilate(right_text, np.ones((5, 5), np.uint8), iterations=2)
+    m = cv2.bitwise_or(m, right_text)
+
+    # 底字幕：白字／描邊 + 強制字幕帶（袍面不得留字）
     bottom = np.zeros((h, w), np.uint8)
     bottom[int(h * 0.84) : h, int(w * 0.10) : int(w * 0.90)] = 255
     bottom_text = cv2.bitwise_and(cv2.bitwise_or(white, cv2.bitwise_and(bright, edges)), bottom)
-    bottom_text = cv2.dilate(bottom_text, np.ones((7, 7), np.uint8), iterations=2)
+    bottom_text = cv2.dilate(bottom_text, np.ones((9, 9), np.uint8), iterations=2)
     bottom_force = np.zeros((h, w), np.uint8)
-    bottom_force[int(h * 0.90) : int(h * 0.995), int(w * 0.14) : int(w * 0.86)] = 255
+    bottom_force[int(h * 0.895) : int(h * 0.998), int(w * 0.12) : int(w * 0.88)] = 255
     m = cv2.bitwise_or(m, bottom_text)
     m = cv2.bitwise_or(m, bottom_force)
 
@@ -72,6 +81,29 @@ def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
     m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=2)
     m = cv2.dilate(m, k, iterations=2)
     return m
+
+
+def redraw_left_cabinet(bgr: np.ndarray) -> np.ndarray:
+    """左櫃索性重繪：取字卡右側乾淨直條木紋，橫向舖滿左帶。"""
+    h, w = bgr.shape[:2]
+    x1 = int(w * 0.15)
+    xd0 = min(w - 4, int(w * 0.152))
+    xd1 = min(w, xd0 + max(4, int(w * 0.012)))
+    donor = bgr[:, xd0:xd1]
+    tiles = int(np.ceil(x1 / max(1, xd1 - xd0)))
+    strip = np.hstack([donor] * (tiles + 1))[:, :x1]
+    out = bgr.copy()
+    out[:, 0:x1] = strip
+    # 右緣羽化回原圖，避免硬切
+    feather = max(4, int(w * 0.01))
+    for i in range(feather):
+        a = (i + 1) / (feather + 1)
+        x = x1 - feather + i
+        if 0 <= x < w:
+            out[:, x] = (
+                out[:, x].astype(np.float32) * (1 - a) + bgr[:, x].astype(np.float32) * a
+            ).astype(np.uint8)
+    return out
 
 
 _LAMA = None
@@ -182,10 +214,12 @@ def clean_video_overlays(
                 continue
             mask = build_overlay_mask(frame)
             cleaned, backend = inpaint_frame(frame, mask)
+            # 左櫃不用 LaMa 糊帶：改木紋橫向重繪
+            cleaned = redraw_left_cabinet(cleaned)
             used[backend] = used.get(backend, 0) + 1
             if not backend_note and backend != "none":
                 backend_note = backend
-                log(f"去字卡後端：{backend}")
+                log(f"去字卡後端：{backend}+left_redraw")
             if cleaned.shape[1] != w or cleaned.shape[0] != h:
                 cleaned = cv2.resize(cleaned, (w, h), interpolation=cv2.INTER_LINEAR)
             ff.stdin.write(cleaned.tobytes())
