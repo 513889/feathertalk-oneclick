@@ -268,10 +268,9 @@ def match_robe_lighting(original: np.ndarray, cleaned: np.ndarray, mask: np.ndar
         tgt[:, :, c][m] = mapped[m]
     tgt = np.clip(tgt, 0, 255).astype(np.uint8)
     matched = cv2.cvtColor(tgt, cv2.COLOR_LAB2BGR)
-
-    # 與原圖結構輕混，保留袍褶方向（只在遮罩內）
-    struct = cv2.bilateralFilter(original, 5, 40, 40)
-    mixed = cv2.addWeighted(matched, 0.72, struct, 0.28, 0)
+    # 不可再混回 original（會把字幕字又帶回來）；只在 cleaned 上調光影
+    struct = cv2.bilateralFilter(out, 5, 35, 35)
+    mixed = cv2.addWeighted(matched, 0.85, struct, 0.15, 0)
 
     mask_f = cv2.GaussianBlur(mask, (0, 0), 2.5).astype(np.float32) / 255.0
     mask_f = mask_f[..., None]

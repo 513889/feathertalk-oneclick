@@ -5,7 +5,7 @@ Set-Location $root
 git pull --ff-only origin main | Out-Null
 $env:FT_INPAINT_BACKEND = 'lama'
 $env:PYTHONPATH = (Join-Path $root '_deps_lama')
-$out = Join-Path $root '_qc_erase_round6b'
+$out = Join-Path $root '_qc_erase_round6c'
 $qc = Join-Path $root '_qc_frames'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $src = Join-Path $root '_qc_erase_round2\src_3s.mp4'
