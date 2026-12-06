@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """集數載體去字卡（標題／字幕）→ 可當推論 A。
 
-第七輪策略（尊重斜面透視）：
-- 左右櫃／書櫃：保留原片斜面幾何，只抹字（禁止正面貼圖）
-- 底字幕：LaMa 去字 → 袍下半光影對齊上半（勿過亮）
+第七／八輪策略（尊重斜面透視）：
+- 右書櫃：預設完全不動（除非確認黃字豎排）
+- 左櫃：只抹字，用斜面鄰域複製還原（禁止正面貼圖／避免 LaMa 亂補透視）
+- 底字幕：LaMa 去字 → 袍下半對齊上半並略偏暗
 
-後端：FT_INPAINT_BACKEND=lama|propainter|opencv|auto（auto=lama）
+後端：FT_INPAINT_BACKEND=lama|propainter|opencv|auto（auto=lama，僅用於字幕）
 開關：FT_CLEAN_CATALOG_A=1 或 clean_overlays=True
 """
 from __future__ import annotations
@@ -54,21 +55,32 @@ def _left_title_mask(bgr: np.ndarray) -> np.ndarray:
 
 
 def _right_title_mask(bgr: np.ndarray) -> np.ndarray:
-    """右側豎字（若有）；無字則全黑，完整保留斜面書櫃。"""
+    """右側僅在「明確黃字豎排」時才動；書櫃原片預設全保留。"""
     h, w = bgr.shape[:2]
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    # 只要黃，不要白（書脊／反光常被誤判）
     yellow = cv2.bitwise_or(
-        cv2.inRange(hsv, (15, 70, 120), (45, 255, 255)),
-        cv2.inRange(hsv, (10, 40, 160), (50, 255, 255)),
+        cv2.inRange(hsv, (18, 90, 140), (40, 255, 255)),
+        cv2.inRange(hsv, (15, 70, 160), (42, 255, 255)),
     )
-    white = cv2.inRange(hsv, (0, 0, 175), (180, 80, 255))
     right = np.zeros((h, w), np.uint8)
-    right[int(h * 0.02) : int(h * 0.78), int(w * 0.90) : w] = 255
-    m = cv2.bitwise_and(cv2.bitwise_or(yellow, white), right)
-    if int(m.sum()) == 0:
-        return m
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    return cv2.dilate(cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=2), k, iterations=2)
+    right[int(h * 0.02) : int(h * 0.70), int(w * 0.92) : w] = 255
+    m = cv2.bitwise_and(yellow, right)
+    # 需要有一定垂直連通才當字，否則當書脊雜訊
+    if int(cv2.countNonZero(m)) < 80:
+        return np.zeros((h, w), np.uint8)
+    num, labels, stats, _ = cv2.connectedComponentsWithStats(m, connectivity=8)
+    keep = np.zeros_like(m)
+    for i in range(1, num):
+        x, y, bw, bh, area = stats[i]
+        if area < 40:
+            continue
+        if bh >= max(18, int(bw * 1.6)):  # 豎長
+            keep[labels == i] = 255
+    if int(cv2.countNonZero(keep)) < 80:
+        return np.zeros((h, w), np.uint8)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    return cv2.dilate(keep, k, iterations=1)
 
 
 def _subtitle_mask(bgr: np.ndarray) -> np.ndarray:
@@ -99,22 +111,67 @@ def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
     )
 
 
+def slant_restore_region(bgr: np.ndarray, mask: np.ndarray, *, bias_x: int = 1) -> np.ndarray:
+    """用斜面鄰域複製還原（往畫面內側取樣），避免 LaMa 補出正面櫃。"""
+    if int(mask.sum()) == 0:
+        return bgr
+    out = bgr.copy()
+    h, w = bgr.shape[:2]
+    m = (mask > 0).astype(np.uint8)
+    # 先用 TELEA 拉結構線（木紋／格線），再以內側乾淨像素覆寫色調
+    seeded = cv2.inpaint(bgr, m * 255, 7, cv2.INPAINT_TELEA)
+    # 水平偏置：左櫃往右取樣、右櫃往左取樣
+    shift = int(np.clip(abs(bias_x), 1, 24))
+    if bias_x >= 0:
+        # 從右側乾淨區往左填
+        ref = np.roll(seeded, -shift, axis=1)
+        ref_ok = np.roll((m == 0).astype(np.uint8), -shift, axis=1)
+    else:
+        ref = np.roll(seeded, shift, axis=1)
+        ref_ok = np.roll((m == 0).astype(np.uint8), shift, axis=1)
+    # 多步累積：逐步把乾淨像素推進遮罩
+    cur = seeded.copy()
+    cur_m = m.copy()
+    for step in range(1, shift * 3 + 1):
+        if bias_x >= 0:
+            donor = np.roll(cur, -1, axis=1)
+            donor_ok = np.roll((cur_m == 0).astype(np.uint8), -1, axis=1)
+        else:
+            donor = np.roll(cur, 1, axis=1)
+            donor_ok = np.roll((cur_m == 0).astype(np.uint8), 1, axis=1)
+        take = (cur_m > 0) & (donor_ok > 0)
+        if not np.any(take):
+            break
+        cur[take] = donor[take]
+        cur_m[take] = 0
+    # 剩餘洞：退回 inpaint
+    if int(cur_m.sum()) > 0:
+        cur = cv2.inpaint(cur, (cur_m * 255).astype(np.uint8), 5, cv2.INPAINT_NS)
+    # 輕微對齊原圖非遮罩邊界，避免色塊
+    blur_m = cv2.GaussianBlur((m * 255).astype(np.uint8), (0, 0), 1.2).astype(np.float32) / 255.0
+    blur_m = blur_m[..., None]
+    mixed = cur.astype(np.float32) * blur_m + bgr.astype(np.float32) * (1.0 - blur_m)
+    out = mixed.astype(np.uint8)
+    # 非遮罩強制原片
+    keep = m == 0
+    out[keep] = bgr[keep]
+    return out
+
+
 def match_robe_lighting(original: np.ndarray, cleaned: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """袍下半對齊上半光影：以下半過亮為主，把 L 均值壓向上半。"""
+    """袍下半對齊上半：目標略暗於上半（下擺自然陰影），避免過亮。"""
     if int(mask.sum()) == 0:
         return cleaned
     h, w = cleaned.shape[:2]
     out = cleaned.copy()
     lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB).astype(np.float32)
 
-    # 上半袍（參考）：字幕上方的胸口／腹部
     uy0, uy1 = int(h * 0.52), int(h * 0.78)
     ux0, ux1 = int(w * 0.28), int(w * 0.72)
     upper = np.zeros((h, w), np.uint8)
     upper[uy0:uy1, ux0:ux1] = 255
     upper = cv2.bitwise_and(upper, cv2.bitwise_not(mask))
     if int(upper.sum()) < 200:
-        # fallback：遮罩上方帶
         ys, xs = np.where(mask > 0)
         y0 = int(ys.min()) if len(ys) else int(h * 0.85)
         upper = np.zeros((h, w), np.uint8)
@@ -124,34 +181,29 @@ def match_robe_lighting(original: np.ndarray, cleaned: np.ndarray, mask: np.ndar
     u = upper > 0
     mu_u = float(lab[:, :, 0][u].mean())
     mu_m = float(lab[:, :, 0][m].mean())
-    # 下半相對上半的亮度差；過亮就壓暗，過暗略抬（但不超過上半）
-    delta = mu_u - mu_m
-    # 略偏暗 2，避免「測上半後下半仍顯亮」
-    delta -= 2.0
+    # 下半目標 = 上半 - 8（自然偏暗）；不要抬亮
+    target = mu_u - 8.0
+    delta = target - mu_m
     lab[:, :, 0][m] = np.clip(lab[:, :, 0][m] + delta, 0, 255)
 
-    # a/b 也往上半靠，減少色塊感
     for c in (1, 2):
         mu_uc = float(lab[:, :, c][u].mean())
         mu_mc = float(lab[:, :, c][m].mean())
-        lab[:, :, c][m] = np.clip(lab[:, :, c][m] + (mu_uc - mu_mc) * 0.85, 0, 255)
+        lab[:, :, c][m] = np.clip(lab[:, :, c][m] + (mu_uc - mu_mc) * 0.9, 0, 255)
 
     matched = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
-    # 結構只取 cleaned，避免原圖字幕回流
-    struct = cv2.bilateralFilter(out, 5, 30, 30)
-    mixed = cv2.addWeighted(matched, 0.88, struct, 0.12, 0)
-    mask_f = cv2.GaussianBlur(mask, (0, 0), 2.0).astype(np.float32) / 255.0
+    # 少混結構，避免把 LaMa 亮塊留住
+    mask_f = cv2.GaussianBlur(mask, (0, 0), 1.6).astype(np.float32) / 255.0
     mask_f = mask_f[..., None]
-    return (mixed.astype(np.float32) * mask_f + out.astype(np.float32) * (1.0 - mask_f)).astype(np.uint8)
+    return (matched.astype(np.float32) * mask_f + out.astype(np.float32) * (1.0 - mask_f)).astype(np.uint8)
 
 
 def _gentle_sharpen_masked(bgr: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """只在補洞區輕微銳化，不整片糊補、不換透視。"""
     if int(mask.sum()) == 0:
         return bgr
-    sharp = cv2.addWeighted(bgr, 1.25, cv2.GaussianBlur(bgr, (0, 0), 1.0), -0.25, 0)
+    sharp = cv2.addWeighted(bgr, 1.2, cv2.GaussianBlur(bgr, (0, 0), 1.0), -0.2, 0)
     sharp = np.clip(sharp, 0, 255).astype(np.uint8)
-    m = (cv2.GaussianBlur(mask, (0, 0), 1.2).astype(np.float32) / 255.0)[..., None]
+    m = (cv2.GaussianBlur(mask, (0, 0), 1.0).astype(np.float32) / 255.0)[..., None]
     return (sharp.astype(np.float32) * m + bgr.astype(np.float32) * (1.0 - m)).astype(np.uint8)
 
 
@@ -179,7 +231,7 @@ def _get_lama():
         return None
 
 
-def inpaint_frame(bgr: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, str]:
+def inpaint_lama(bgr: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, str]:
     if int(mask.sum()) == 0:
         return bgr, "none"
     lama = _get_lama()
@@ -200,22 +252,41 @@ def inpaint_frame(bgr: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, str]:
 
 
 def process_frame(frame: np.ndarray, frame_idx: int = 0) -> tuple[np.ndarray, str]:
-    """單幀：只抹字（保斜面）→ 袍光影對齊上半。"""
-    del frame_idx  # 保留簽名相容
+    """單幀：左斜面還原、右盡量原片、字幕 LaMa、袍下半偏暗對齊上半。"""
+    del frame_idx
     h, w = frame.shape[:2]
     left_m = _left_title_mask(frame)
     right_m = _right_title_mask(frame)
     sub_m = _subtitle_mask(frame)
-    mask = cv2.bitwise_or(sub_m, cv2.bitwise_or(left_m, right_m))
-    cleaned, backend = inpaint_frame(frame, mask)
-    if cleaned.shape[0] != h or cleaned.shape[1] != w:
-        cleaned = cv2.resize(cleaned, (w, h), interpolation=cv2.INTER_LINEAR)
-    # 非字區強制回原片，徹底保住斜面櫃／書櫃透視與清晰度
-    keep = mask == 0
-    cleaned[keep] = frame[keep]
-    cleaned = match_robe_lighting(frame, cleaned, sub_m)
-    cleaned = _gentle_sharpen_masked(cleaned, cv2.bitwise_or(left_m, right_m))
-    return cleaned, backend
+
+    out = frame.copy()
+    # 左右：斜面鄰域還原（不用 LaMa，避免正面亂補）
+    if int(left_m.sum()) > 0:
+        out = slant_restore_region(out, left_m, bias_x=+1)
+    if int(right_m.sum()) > 0:
+        out = slant_restore_region(out, right_m, bias_x=-1)
+    else:
+        # 明確保證右書櫃像素＝原片
+        out[:, int(w * 0.88) :] = frame[:, int(w * 0.88) :]
+
+    # 字幕：LaMa（或 opencv）
+    sub_cleaned, backend = inpaint_lama(out, sub_m)
+    if sub_cleaned.shape[0] != h or sub_cleaned.shape[1] != w:
+        sub_cleaned = cv2.resize(sub_cleaned, (w, h), interpolation=cv2.INTER_LINEAR)
+    # 只在字幕遮罩內採用
+    sm = sub_m > 0
+    out[sm] = sub_cleaned[sm]
+    # 非字幕／非左字區回原片（右已保證）
+    protect = (sub_m == 0) & (left_m == 0) & (right_m == 0)
+    out[protect] = frame[protect]
+    # 右再鎖一次
+    if int(right_m.sum()) == 0:
+        out[:, int(w * 0.88) :] = frame[:, int(w * 0.88) :]
+
+    out = match_robe_lighting(frame, out, sub_m)
+    out = _gentle_sharpen_masked(out, left_m)
+    note = f"{backend}+slant_restore"
+    return out, note
 
 
 def clean_video_overlays(
@@ -266,7 +337,7 @@ def clean_video_overlays(
     assert ff.stdin is not None
     limit = int(max_sec * fps) if max_sec else None
     idx = 0
-    used = {"lama": 0, "opencv": 0, "none": 0, "propainter": 0}
+    used = {"lama": 0, "opencv": 0, "none": 0, "lama+slant_restore": 0, "opencv+slant_restore": 0}
     backend_note = ""
     try:
         while True:
@@ -282,7 +353,7 @@ def clean_video_overlays(
             cleaned, backend = process_frame(frame, frame_idx=idx)
             used[backend] = used.get(backend, 0) + 1
             if not backend_note:
-                backend_note = f"{backend}+keep_perspective"
+                backend_note = backend
                 log(f"去字卡後端：{backend_note}")
             if cleaned.shape[1] != w or cleaned.shape[0] != h:
                 cleaned = cv2.resize(cleaned, (w, h), interpolation=cv2.INTER_LINEAR)
@@ -301,7 +372,7 @@ def clean_video_overlays(
         "src": str(src_mp4),
         "out": str(out_mp4),
         "frames": idx,
-        "backend": backend_note or ("opencv" if used.get("opencv") else "none"),
+        "backend": backend_note or "none",
         "counts": used,
         "lama_error": _LAMA_ERR,
     }
