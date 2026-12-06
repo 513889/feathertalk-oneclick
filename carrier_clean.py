@@ -80,6 +80,12 @@ def _get_lama():
     if _LAMA is not None or _LAMA_ERR:
         return _LAMA
     try:
+        import sys
+        from pathlib import Path as _P
+
+        dep = _P(__file__).resolve().parent / "_deps_lama"
+        if dep.exists() and str(dep) not in sys.path:
+            sys.path.insert(0, str(dep))
         from simple_lama_inpainting import SimpleLama  # type: ignore
 
         _LAMA = SimpleLama()
