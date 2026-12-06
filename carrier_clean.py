@@ -84,18 +84,21 @@ def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
 
 
 def redraw_left_cabinet(bgr: np.ndarray) -> np.ndarray:
-    """左櫃索性重繪：取字卡右側乾淨直條木紋，橫向舖滿左帶。"""
+    """左櫃索性重繪：取更右側乾淨木紋直條（避開黃字），中位合成後橫向舖滿。"""
     h, w = bgr.shape[:2]
     x1 = int(w * 0.15)
-    xd0 = min(w - 4, int(w * 0.152))
-    xd1 = min(w, xd0 + max(4, int(w * 0.012)))
-    donor = bgr[:, xd0:xd1]
-    tiles = int(np.ceil(x1 / max(1, xd1 - xd0)))
-    strip = np.hstack([donor] * (tiles + 1))[:, :x1]
+    # 0.15 附近仍可能貼著黃字描邊；改取 ~0.18–0.22 香爐側木紋
+    xd0 = min(w - 8, int(w * 0.18))
+    xd1 = min(w, int(w * 0.22))
+    donor = bgr[:, xd0:xd1].astype(np.float32)
+    col = np.median(donor, axis=1, keepdims=True)
+    # 加一點直向紋理變化，避免死平板
+    noise = (donor[:, :1] - col) * 0.35
+    strip = np.repeat(col + noise, x1, axis=1)
+    strip = np.clip(strip, 0, 255).astype(np.uint8)
     out = bgr.copy()
     out[:, 0:x1] = strip
-    # 右緣羽化回原圖，避免硬切
-    feather = max(4, int(w * 0.01))
+    feather = max(6, int(w * 0.012))
     for i in range(feather):
         a = (i + 1) / (feather + 1)
         x = x1 - feather + i
