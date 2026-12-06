@@ -131,56 +131,54 @@ def clean_video_overlays(
     fps = float(cap.get(cv2.CAP_PROP_FPS) or 25.0)
     w = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     h = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    tmp = out_mp4.with_suffix(".raw.avi")
-    writer = cv2.VideoWriter(
-        str(tmp),
-        cv2.VideoWriter_fourcc(*"XVID"),
-        fps,
-        (w, h),
-    )
-    limit = int(max_sec * fps) if max_sec else None
-    idx = 0
-    used = {"lama": 0, "opencv": 0, "none": 0}
-    backend_note = ""
-    while True:
-        ok, frame = cap.read()
-        if not ok:
-            break
-        if limit is not None and idx >= limit:
-            break
-        if every_n > 1 and (idx % every_n) != 0:
-            writer.write(frame)
-            idx += 1
-            continue
-        mask = build_overlay_mask(frame)
-        cleaned, backend = inpaint_frame(frame, mask)
-        used[backend] = used.get(backend, 0) + 1
-        if not backend_note and backend != "none":
-            backend_note = backend
-            log(f"去字卡後端：{backend}")
-        writer.write(cleaned)
-        idx += 1
-        if idx % 50 == 0:
-            log(f"去字卡進度 {idx} 幀…")
-    cap.release()
-    writer.release()
     out_mp4.parent.mkdir(parents=True, exist_ok=True)
-    # remux to mp4
-    subprocess.run(
+    ff = subprocess.Popen(
         [
             "ffmpeg", "-v", "error", "-y",
-            "-i", str(tmp),
+            "-f", "rawvideo", "-pix_fmt", "bgr24",
+            "-s", f"{w}x{h}", "-r", str(fps),
+            "-i", "-",
             "-an",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
             str(out_mp4),
         ],
-        check=True,
-        timeout=600,
+        stdin=subprocess.PIPE,
     )
+    assert ff.stdin is not None
+    limit = int(max_sec * fps) if max_sec else None
+    idx = 0
+    used = {"lama": 0, "opencv": 0, "none": 0}
+    backend_note = ""
     try:
-        tmp.unlink(missing_ok=True)
-    except Exception:
-        pass
+        while True:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if limit is not None and idx >= limit:
+                break
+            if every_n > 1 and (idx % every_n) != 0:
+                ff.stdin.write(frame.tobytes())
+                idx += 1
+                continue
+            mask = build_overlay_mask(frame)
+            cleaned, backend = inpaint_frame(frame, mask)
+            used[backend] = used.get(backend, 0) + 1
+            if not backend_note and backend != "none":
+                backend_note = backend
+                log(f"去字卡後端：{backend}")
+            if cleaned.shape[1] != w or cleaned.shape[0] != h:
+                cleaned = cv2.resize(cleaned, (w, h), interpolation=cv2.INTER_LINEAR)
+            ff.stdin.write(cleaned.tobytes())
+            idx += 1
+            if idx % 50 == 0:
+                log(f"去字卡進度 {idx} 幀…")
+    finally:
+        cap.release()
+        try:
+            ff.stdin.close()
+        except Exception:
+            pass
+        ff.wait(timeout=120)
     info = {
         "src": str(src_mp4),
         "out": str(out_mp4),
