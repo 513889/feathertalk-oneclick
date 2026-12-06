@@ -89,7 +89,10 @@ def save_state(state: dict) -> None:
 
 
 def _proc_cmdlines() -> list[str]:
-    """Return CommandLine strings for python processes (Windows)."""
+    """Return CommandLine strings for python processes (Windows).
+
+    注意：遠端主控台編碼可能弄壞中文老師名，因此忙碌判斷不可依賴中文字串比對。
+    """
     try:
         out = subprocess.check_output(
             [
@@ -97,6 +100,8 @@ def _proc_cmdlines() -> list[str]:
                 "-NoProfile",
                 "-Command",
                 (
+                    "[Console]::OutputEncoding = [Text.UTF8Encoding]::UTF8; "
+                    "$OutputEncoding = [Text.UTF8Encoding]::UTF8; "
                     "Get-CimInstance Win32_Process -Filter \"name='python.exe'\" | "
                     "ForEach-Object { $_.CommandLine }"
                 ),
@@ -112,54 +117,38 @@ def _proc_cmdlines() -> list[str]:
         return []
 
 
-def teacher_job_busy(teacher: str) -> bool:
-    """True if run_teacher/train/infer for this teacher is active."""
-    needles = [
-        f"run_teacher.py {teacher}",
-        f"run_teacher.py  {teacher}",
-        f"teachers\\{teacher}",
-        f"teachers/{teacher}",
-    ]
-    # also match unicode path fragments
+def feathertalk_cli_busy() -> bool:
+    """True if any FeatherTalk CLI train/infer worker is running (encoding-safe)."""
     for cl in _proc_cmdlines():
-        if "_overnight_to_end.py" in cl:
+        if "_overnight_to_end.py" in cl or "_launch_overnight" in cl:
             continue
-        if "feathertalk_oneclick" not in cl and "run_teacher.py" not in cl:
-            # still allow latentsync train.py if save_dir points at teacher
-            if "train.py" not in cl and "inference" not in cl:
-                continue
-        for n in needles:
-            if n in cl:
-                return True
-        # run_teacher without path but with teacher arg
-        if "run_teacher.py" in cl and teacher in cl:
+        if "run_teacher.py" in cl:
             return True
-        if "train.py" in cl and teacher in cl:
+        if "train.py" in cl and "feathertalk_oneclick" in cl:
+            return True
+        if "inference" in cl and "feathertalk_oneclick" in cl:
             return True
     return False
 
 
-def any_teacher_busy() -> list[str]:
-    busy = []
-    for _k, name, _e, _q in PHASES:
-        if teacher_job_busy(name) and name not in busy:
-            busy.append(name)
-    return busy
+def teacher_job_busy(teacher: str) -> bool:
+    """Compat wrapper: overnight 以整機 CLI busy 為準（避免中文 cmdline 對不上）。"""
+    _ = teacher
+    return feathertalk_cli_busy()
 
 
 def wait_until_idle(label: str, poll: float = 20.0) -> None:
     while True:
-        busy = any_teacher_busy()
-        if not busy:
+        if not feathertalk_cli_busy():
             log(f"idle ok ({label})")
             return
-        log(f"wait idle ({label}): {', '.join(busy)}")
+        log(f"wait idle ({label}): feathertalk CLI busy")
         time.sleep(poll)
 
 
 def wait_teacher_job(teacher: str, poll: float = 20.0) -> None:
-    while teacher_job_busy(teacher):
-        log(f"adopt wait: {teacher} still busy")
+    while feathertalk_cli_busy():
+        log(f"adopt wait: {teacher} (CLI still busy)")
         time.sleep(poll)
     log(f"adopt wait: {teacher} idle")
 
