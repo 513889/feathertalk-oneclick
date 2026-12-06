@@ -67,7 +67,7 @@ def _subtitle_mask_r3(bgr: np.ndarray) -> np.ndarray:
     textish = cv2.bitwise_and(cv2.bitwise_or(white, cv2.bitwise_and(bright, edges)), bottom)
     # R3 會把底帶也納入 bands；再補一條力保字幕區清乾淨
     force = np.zeros((h, w), np.uint8)
-    force[int(h * 0.90) : h, int(w * 0.18) : int(w * 0.82)] = 255
+    force[int(h * 0.88) : h, int(w * 0.18) : int(w * 0.82)] = 255
     m = cv2.bitwise_or(textish, force)
     # 絕不碰到左右櫃
     m[:, : int(w * 0.16)] = 0
@@ -182,7 +182,7 @@ def unify_black_sleeve(cleaned: np.ndarray, original: np.ndarray | None = None) 
     src = original if original is not None else cleaned
     x0, x1 = int(w * 0.27), int(w * 0.40)
     yu0, yu1 = int(h * 0.50), int(h * 0.78)
-    yl0 = int(h * 0.86)
+    yl0 = int(h * 0.84)
 
     ref = src[yu0:yu1, x0:x1]
     lab_r = cv2.cvtColor(ref, cv2.COLOR_BGR2LAB).astype(np.float32)
@@ -292,10 +292,12 @@ def process_frame(frame: np.ndarray, frame_idx: int = 0) -> tuple[np.ndarray, st
     # 左櫃：整帶重繪斜面木紋（依原片色／亮度）
     cleaned = redraw_left_cabinet(frame, cleaned)
 
-    # 右再鎖；字幕／左櫃區不回原片
+    # 右再鎖；字幕／左櫃／黑袖下半 不回原片（避免殘字蓋回）
     left_band = np.zeros((h, w), np.uint8)
     left_band[:, : int(w * 0.155)] = 255
-    protect = (sub_m == 0) & (left_band == 0)
+    sleeve_band = np.zeros((h, w), np.uint8)
+    sleeve_band[int(h * 0.84) : h, int(w * 0.26) : int(w * 0.42)] = 255
+    protect = (sub_m == 0) & (left_band == 0) & (sleeve_band == 0)
     cleaned[protect] = frame[protect]
     cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
 
@@ -303,7 +305,7 @@ def process_frame(frame: np.ndarray, frame_idx: int = 0) -> tuple[np.ndarray, st
     cleaned = unify_black_sleeve(cleaned, original=frame)
     cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
 
-    return cleaned, f"{backend}+r9e_left_telea_sleeve_clone"
+    return cleaned, f"{backend}+r9f_left_telea_sleeve_clone"
 
 
 def clean_video_overlays(
