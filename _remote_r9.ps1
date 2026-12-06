@@ -7,15 +7,16 @@ git pull --ff-only origin main
 git rev-parse --short HEAD
 $env:FT_INPAINT_BACKEND = 'lama'
 $env:PYTHONPATH = (Join-Path $root '_deps_lama')
-$out = Join-Path $root '_qc_erase_round9'
+$out = Join-Path $root '_qc_erase_round9b'
 $qc = Join-Path $root '_qc_frames'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 New-Item -ItemType Directory -Force -Path $qc | Out-Null
 $src = Join-Path $root '_qc_erase_round2\src_3s.mp4'
 Write-Output ('SRC=' + $src + ' exists=' + (Test-Path $src))
-Write-Output '=== round9 left-cabinet redraw + black sleeve unify ==='
+Write-Output '=== round9b stronger left redraw + black sleeve force ==='
 & $py -u _demo_erase_round9.py --src $src --out $out --sec 3.0
 Get-ChildItem $out -Filter 'r9_*.jpg' | ForEach-Object {
+  Copy-Item $_.FullName (Join-Path $qc ($_.Name -replace '^r9_','r9b_')) -Force
   Copy-Item $_.FullName (Join-Path $qc $_.Name) -Force
 }
 if (Test-Path (Join-Path $out 'metrics.json')) {
@@ -23,4 +24,4 @@ if (Test-Path (Join-Path $out 'metrics.json')) {
   Get-Content (Join-Path $out 'metrics.json') -Raw -Encoding UTF8
 }
 Get-ChildItem $out | ForEach-Object { Write-Output ($_.Name + ' ' + $_.Length) }
-Write-Output 'R9_DONE'
+Write-Output 'R9B_DONE'
