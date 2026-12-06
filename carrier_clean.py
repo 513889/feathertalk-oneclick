@@ -1,9 +1,10 @@
 # -*- coding: utf-8 -*-
 """集數載體去字卡（標題／字幕）→ 可當推論 A。
 
-後端優先序：
-1) simple-lama-inpainting（LaMa，GPU）
-2) OpenCV TELEA/NS 後備
+後端優先序（FT_INPAINT_BACKEND 可覆寫）：
+1) ProPainter（時序，幾乎無痕）
+2) simple-lama-inpainting（LaMa，GPU）
+3) OpenCV TELEA/NS 後備
 
 管線開關：
 - 環境變數 FT_CLEAN_CATALOG_A=1
@@ -28,16 +29,23 @@ def clean_overlays_enabled(explicit: bool | None = None) -> bool:
     return os.environ.get("FT_CLEAN_CATALOG_A", "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def preferred_backend() -> str:
+    """propainter | lama | opencv | auto"""
+    v = os.environ.get("FT_INPAINT_BACKEND", "auto").strip().lower()
+    return v or "auto"
+
+
 def _enlighten_bands(h: int, w: int) -> np.ndarray:
-    """左側標題欄加寬到 ~16%，含黃字內欄；底字幕帶略上移。"""
+    """搜尋帶：左側含黃字內欄；底字幕；右側豎字。不整片強制塗掉。"""
     m = np.zeros((h, w), np.uint8)
-    m[:, 0 : int(w * 0.16)] = 255
+    m[:, 0 : int(w * 0.155)] = 255
     m[int(h * 0.05) : int(h * 0.70), int(w * 0.91) : w] = 255
-    m[int(h * 0.86) : h, int(w * 0.12) : int(w * 0.88)] = 255
+    m[int(h * 0.90) : h, int(w * 0.15) : int(w * 0.85)] = 255
     return m
 
 
 def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
+    """只遮「像字」的像素，保留櫃紋／書櫃／袍面（交給 ProPainter 時序補）。"""
     h, w = bgr.shape[:2]
     bands = _enlighten_bands(h, w)
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
@@ -48,30 +56,29 @@ def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
     white = cv2.inRange(hsv, (0, 0, 185), (180, 70, 255))
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     edges = cv2.dilate(cv2.Canny(gray, 60, 160), np.ones((3, 3), np.uint8), iterations=1)
-    bright = cv2.inRange(gray, 195, 255)
+    bright = cv2.inRange(gray, 200, 255)
     left = np.zeros((h, w), np.uint8)
-    left[:, 0 : int(w * 0.16)] = 255
+    left[:, 0 : int(w * 0.155)] = 255
     bottom = np.zeros((h, w), np.uint8)
-    bottom[int(h * 0.86) : h, int(w * 0.12) : int(w * 0.88)] = 255
+    bottom[int(h * 0.90) : h, int(w * 0.15) : int(w * 0.85)] = 255
     right = np.zeros((h, w), np.uint8)
     right[int(h * 0.05) : int(h * 0.70), int(w * 0.91) : w] = 255
-    # 左側整條標題帶強制納入（黃字常落在 9%~16% 區，純 yellow∩left 會漏）
-    left_force = np.zeros((h, w), np.uint8)
-    left_force[int(h * 0.02) : int(h * 0.92), 0 : int(w * 0.145)] = 255
-    textish = cv2.bitwise_or(
-        cv2.bitwise_and(cv2.bitwise_or(yellow, white), left),
-        cv2.bitwise_and(cv2.bitwise_or(white, cv2.bitwise_and(bright, edges)), bottom),
+    # 左側：黃／白字 + 高亮邊緣（不整條 force，避免櫃紋被抹）
+    left_text = cv2.bitwise_and(
+        cv2.bitwise_or(yellow, cv2.bitwise_or(white, cv2.bitwise_and(bright, edges))),
+        left,
     )
-    textish = cv2.bitwise_or(textish, left_force)
-    textish = cv2.bitwise_or(textish, cv2.bitwise_and(cv2.bitwise_or(yellow, white), right))
+    bottom_text = cv2.bitwise_and(cv2.bitwise_or(white, cv2.bitwise_and(bright, edges)), bottom)
+    right_text = cv2.bitwise_and(cv2.bitwise_or(yellow, white), right)
+    textish = cv2.bitwise_or(left_text, cv2.bitwise_or(bottom_text, right_text))
     textish = cv2.bitwise_and(textish, bands)
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
     textish = cv2.morphologyEx(textish, cv2.MORPH_CLOSE, k, iterations=2)
-    textish = cv2.dilate(textish, k, iterations=4)
+    textish = cv2.dilate(textish, k, iterations=2)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(textish, 8)
     clean = np.zeros_like(textish)
     for i in range(1, n):
-        if stats[i, cv2.CC_STAT_AREA] >= 30:
+        if stats[i, cv2.CC_STAT_AREA] >= 25:
             clean[labels == i] = 255
     return clean
 
@@ -128,8 +135,32 @@ def clean_video_overlays(
     max_sec: float | None = None,
     every_n: int = 1,
 ) -> dict:
-    """對影片逐幀去字卡。max_sec 僅用於短驗證。"""
+    """對影片去字卡。優先 ProPainter 時序；否則逐幀 LaMa／OpenCV。"""
     log = log_cb or (lambda m: None)
+    want = preferred_backend()
+    if want in ("auto", "propainter"):
+        try:
+            from propainter_runner import propainter_root, run_propainter
+
+            if propainter_root() is not None:
+                return run_propainter(
+                    Path(src_mp4),
+                    Path(out_mp4),
+                    build_overlay_mask,
+                    log_cb=log,
+                    max_sec=max_sec,
+                    work_dir=Path(out_mp4).parent / "_propainter_work",
+                    fp16=True,
+                    mask_dilation=2,
+                )
+            if want == "propainter":
+                raise RuntimeError("FT_INPAINT_BACKEND=propainter 但找不到 ProPainter 安裝")
+            log("ProPainter 未安裝，改用逐幀 LaMa／OpenCV")
+        except Exception as e:
+            if want == "propainter":
+                raise
+            log(f"ProPainter 不可用（{e}），改用逐幀後備")
+
     cap = cv2.VideoCapture(str(src_mp4))
     if not cap.isOpened():
         raise RuntimeError(f"無法開啟載體：{src_mp4}")
@@ -152,7 +183,7 @@ def clean_video_overlays(
     assert ff.stdin is not None
     limit = int(max_sec * fps) if max_sec else None
     idx = 0
-    used = {"lama": 0, "opencv": 0, "none": 0}
+    used = {"lama": 0, "opencv": 0, "none": 0, "propainter": 0}
     backend_note = ""
     try:
         while True:
