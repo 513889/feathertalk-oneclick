@@ -162,83 +162,78 @@ def redraw_left_cabinet(original: np.ndarray, cleaned: np.ndarray) -> np.ndarray
         mid = base[c] * 0.30 + face_col * 0.70
         canvas[:, :, c] = np.clip(mid * vshade + grain + fine, 0, 255)
     synth = canvas.astype(np.uint8)
-    # 輕銳化木縫
     synth = cv2.addWeighted(synth, 1.25, cv2.GaussianBlur(synth, (0, 0), 0.8), -0.25, 0)
     synth = np.clip(synth, 0, 255).astype(np.uint8)
 
     out = cleaned.copy()
+    # 只貼牆面：桌面／字幕帶以下不重繪，避免底色條
+    y_wall_end = int(h * 0.84)
     y_ceil = int(h * 0.035)
-    alpha = np.ones((h, x1), np.float32)
+    alpha = np.zeros((h, x1), np.float32)
+    alpha[:y_wall_end, :] = 1.0
     if y_ceil > 1:
         alpha[:y_ceil, :] *= np.linspace(0.25, 1.0, y_ceil, dtype=np.float32)[:, None]
+    # 下緣羽化接到桌面
+    fade = min(18, y_wall_end // 8)
+    alpha[y_wall_end - fade : y_wall_end, :] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)[:, None]
     feather = min(16, max(6, x1 // 4))
     alpha[:, x1 - feather : x1] *= np.linspace(1.0, 0.10, feather, dtype=np.float32)[None, :]
     a3 = alpha[..., None]
-    out[:, :x1] = (
-        synth.astype(np.float32) * a3 + cleaned[:, :x1].astype(np.float32) * (1.0 - a3)
-    ).astype(np.uint8)
+    blended = synth.astype(np.float32) * a3 + cleaned[:, :x1].astype(np.float32) * (1.0 - a3)
+    out[:, :x1] = blended.astype(np.uint8)
     return out
 
 
 def unify_black_sleeve(cleaned: np.ndarray, original: np.ndarray | None = None) -> np.ndarray:
-    """人物右手黑袍（畫面偏左）：字幕帶下半強制與上半黑袍同色同紋。"""
+    """人物右手黑袍下半：以上半黑袖實色硬填（避開木桌）。"""
     h, w = cleaned.shape[:2]
     out = cleaned.copy()
     src = original if original is not None else cleaned
-    # 收斂到黑袖本身（避開左側木桌）
-    x0, x1 = int(w * 0.26), int(w * 0.40)
-    yu0, yu1 = int(h * 0.48), int(h * 0.78)
-    yl0 = int(h * 0.84)
+    x0, x1 = int(w * 0.28), int(w * 0.40)
+    yu0, yu1 = int(h * 0.52), int(h * 0.76)
+    yl0 = int(h * 0.86)
 
     ref = src[yu0:yu1, x0:x1]
     lab_r = cv2.cvtColor(ref, cv2.COLOR_BGR2LAB).astype(np.float32)
-    dark = lab_r[:, :, 0] < 50
-    if int(dark.sum()) < 30:
-        dark = lab_r[:, :, 0] < 65
-    if int(dark.sum()) < 15:
-        # 最後手段：取該區最暗 15% 像素
-        thr = float(np.percentile(lab_r[:, :, 0], 15))
-        dark = lab_r[:, :, 0] <= thr
+    # 嚴格：只要很暗的袖
+    dark = lab_r[:, :, 0] < 40
+    if int(dark.sum()) < 20:
+        dark = lab_r[:, :, 0] < 55
+    if int(dark.sum()) < 10:
+        return out
     mu = lab_r[dark].mean(axis=0)
-    sample_ys, sample_xs = np.where(dark)
+    # 參考 BGR 實色（穩定黑）
+    solid = cv2.cvtColor(np.array([[mu]], dtype=np.uint8), cv2.COLOR_LAB2BGR)[0, 0]
     ref_c = out[yu0:yu1, x0:x1]
+    sample_ys, sample_xs = np.where(dark)
 
     lower = out[yl0:h, x0:x1]
     lab_l = cv2.cvtColor(lower, cv2.COLOR_BGR2LAB).astype(np.float32)
-    Ll = lab_l[:, :, 0]
-    # 桌面高光／亮邊不碰；其餘下半黑袖區一律拉回黑
-    is_bright = Ll > 100
-    need = ~is_bright
+    need = lab_l[:, :, 0] < 110  # 排除桌緣高光
     if not np.any(need):
         return out
 
-    # 逐像素：同上半黑袖借紋 + 套參考色
-    tex = lower.copy()
+    tex = np.empty_like(lower)
+    tex[:] = solid
+    # 疊一點上半皺褶紋理（只取確認為黑的樣本）
     for yy, xx in zip(*np.where(need)):
-        # 找同 x 最近的上半黑像素
-        dx = np.abs(sample_xs.astype(np.int32) - xx)
-        j = int(np.argmin(dx))
-        sy = int(sample_ys[j])
-        sx = int(sample_xs[j])
-        tex[yy, xx] = ref_c[sy, sx]
-
-    lab_t = cv2.cvtColor(tex, cv2.COLOR_BGR2LAB).astype(np.float32)
-    # 硬套均值，確保整段黑一致
-    for c in range(3):
-        lab_t[:, :, c][need] = np.clip(
-            lab_t[:, :, c][need] - float(lab_t[:, :, c][need].mean()) + float(mu[c]),
-            0,
-            255,
-        )
-    # 再把 L 壓到不超過上半黑
-    lab_t[:, :, 0][need] = np.clip(lab_t[:, :, 0][need], 0, float(mu[0]) + 8)
-    fixed = cv2.cvtColor(np.clip(lab_t, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
+        j = int(np.argmin(np.abs(sample_xs.astype(np.int32) - xx)))
+        tex[yy, xx] = ref_c[int(sample_ys[j]), int(sample_xs[j])]
+    # 70% 實色 + 30% 紋理，避免條紋髒色
+    mixed = (tex.astype(np.float32) * 0.30 + solid.astype(np.float32) * 0.70).astype(np.uint8)
+    # 再壓 L
+    lab_m = cv2.cvtColor(mixed, cv2.COLOR_BGR2LAB).astype(np.float32)
+    lab_m[:, :, 0] = np.clip(lab_m[:, :, 0] * 0.5 + mu[0] * 0.5, 0, mu[0] + 6)
+    lab_m[:, :, 1] = mu[1]
+    lab_m[:, :, 2] = mu[2]
+    mixed = cv2.cvtColor(np.clip(lab_m, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
 
     mf = need.astype(np.float32)
-    mf = cv2.GaussianBlur(mf, (0, 0), 0.9)
+    mf = cv2.GaussianBlur(mf, (0, 0), 0.8)
     mf = (mf / max(float(mf.max()), 1e-6))[..., None]
-    lower2 = (fixed.astype(np.float32) * mf + lower.astype(np.float32) * (1.0 - mf)).astype(np.uint8)
-    out[yl0:h, x0:x1] = lower2
+    out[yl0:h, x0:x1] = (
+        mixed.astype(np.float32) * mf + lower.astype(np.float32) * (1.0 - mf)
+    ).astype(np.uint8)
     return out
 
 
@@ -317,7 +312,7 @@ def process_frame(frame: np.ndarray, frame_idx: int = 0) -> tuple[np.ndarray, st
     cleaned = unify_black_sleeve(cleaned, original=frame)
     cleaned[:, int(w * 0.86) :] = frame[:, int(w * 0.86) :]
 
-    return cleaned, f"{backend}+r9b_leftredraw_blackfix"
+    return cleaned, f"{backend}+r9c_leftredraw_blackfix"
 
 
 def clean_video_overlays(
