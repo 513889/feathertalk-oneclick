@@ -1,5 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Overnight supervisor: wait idle, then force-rebuild 正光/正德, full 正益."""
+"""Overnight supervisor: rebuild train+infer then reinfer with AI mouth QC gate.
+
+規則：每個 phase 跑完 → qc_mouth_ai_check → 通過才標 done 並繼續；
+失敗 → 寫 overnight_QC_FAIL.txt、不標 done、exit 1（外層可 debug→推 GitHub→再跑）。
+"""
 from __future__ import annotations
 
 import json
@@ -9,28 +13,30 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-ROOT = Path(r"D:\AI_Experiments\feathertalk_oneclick")
-PY = Path(r"C:\pinokio\api\latentsync15-numeric-5060-test\env\Scripts\python.exe")
-LOG = ROOT / "overnight_to_end.log"
+ROOT = Path(__file__).resolve().parent
+PY = ROOT / ".venv" / "Scripts" / "python.exe"
+LOG = ROOT / "overnight_log.txt"
 DONE = ROOT / "overnight_DONE.txt"
-STATE = ROOT / "overnight_phase_state.json"
+FAIL = ROOT / "overnight_QC_FAIL.txt"
+STATE = ROOT / "overnight_state.json"
+API = "http://127.0.0.1:18765"
 
 PHASES = [
-    ("phase1_zhengguang", "正光老師", ["--force-rebuild"]),
-    ("phase2_zhengde", "正德老師", ["--force-rebuild"]),
-    ("phase3_zhengyi", "正益老師", []),
-    # 嘴貼色偏修正後：不重訓，只重跑驗證推論，刷新 delivery C / C_vs_A
-    ("phase4_reinfer_zhengguang", "正光老師", []),
-    ("phase5_reinfer_zhengde", "正德老師", []),
-    ("phase6_reinfer_zhengdun", "正墩老師", []),
+    # key, teacher, extra args for run_teacher.py, require_ai_qc
+    ("phase1_zhengguang_force", "正光老師", ["--force-rebuild"], True),
+    ("phase2_zhengde_force", "正德老師", ["--force-rebuild"], True),
+    ("phase3_zhengyi", "正益老師", [], True),
+    ("phase4_zhengguang_reinfer", "正光老師", [], True),
+    ("phase5_zhengde_reinfer", "正德老師", [], True),
+    ("phase6_zhengdun_reinfer", "正墩老師", [], True),
 ]
 
 
 def log(msg: str) -> None:
-    line = f"[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}"
+    line = f"[{datetime.now().isoformat(timespec='seconds')}] {msg}"
+    print(line, flush=True)
     with LOG.open("a", encoding="utf-8") as f:
         f.write(line + "\n")
-    print(line, flush=True)
 
 
 def load_state() -> dict:
@@ -46,84 +52,58 @@ def save_state(state: dict) -> None:
     STATE.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def gpu_busy() -> bool:
+def api_json(path: str):
     try:
-        raw = subprocess.check_output(
-            [
-                "nvidia-smi",
-                "--query-gpu=memory.used,utilization.gpu",
-                "--format=csv,noheader,nounits",
-            ],
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        ).strip()
-        mem_s, util_s = [p.strip() for p in raw.split(",")]
-        return int(float(mem_s)) > 2500 or int(float(util_s)) > 15
+        import urllib.request
+
+        with urllib.request.urlopen(API + path, timeout=8) as r:
+            return json.loads(r.read().decode("utf-8", errors="replace"))
     except Exception:
-        return True
+        return None
 
 
-def _ps_count(match: str) -> int:
-    # Escape single quotes for PowerShell single-quoted string
-    m = match.replace("'", "''")
-    cmd = (
-        "Get-CimInstance Win32_Process | "
-        f"Where-Object {{ $_.CommandLine -and ($_.CommandLine -match '{m}') }} | "
-        "Measure-Object | Select-Object -ExpandProperty Count"
-    )
-    try:
-        out = subprocess.check_output(
-            ["powershell", "-NoProfile", "-Command", cmd],
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-        ).strip()
-        return int(out or "0")
-    except Exception:
-        return 0
+def teacher_job_busy(teacher: str) -> bool:
+    data = api_json("/api/jobs")
+    if not data:
+        return False
+    for j in data.get("jobs") or []:
+        if j.get("teacher") == teacher and j.get("status") in ("queued", "running"):
+            return True
+    return False
 
 
-def work_busy() -> bool:
-    return _ps_count(r"train\.py|run_teacher\.py") > 0
-
-
-def teacher_job_busy(name: str) -> bool:
-    # Match run_teacher.py ... <name>
-    safe = name.replace("'", "''")
-    return _ps_count(rf"run_teacher\.py.*{safe}") > 0
-
-
-def wait_until_idle(reason: str) -> None:
-    log(f"wait idle ({reason})...")
+def wait_until_idle(label: str, poll: float = 20.0) -> None:
     while True:
-        if not gpu_busy() and not work_busy():
-            time.sleep(90)
-            if not gpu_busy() and not work_busy():
-                break
-        time.sleep(60)
+        data = api_json("/api/jobs")
+        busy = []
+        if data:
+            for j in data.get("jobs") or []:
+                if j.get("status") in ("queued", "running"):
+                    busy.append(f"{j.get('id')}({j.get('teacher')}:{j.get('status')})")
+        if not busy:
+            log(f"idle ok ({label})")
+            return
+        log(f"wait idle ({label}): {', '.join(busy[:4])}")
+        time.sleep(poll)
 
 
-def wait_teacher_job(name: str) -> None:
-    log(f"wait existing run_teacher for {name}...")
-    while teacher_job_busy(name) or (
-        work_busy() and teacher_job_busy(name)
-    ):
-        time.sleep(60)
-    # also wait until that job fully drained
-    while teacher_job_busy(name):
-        time.sleep(30)
-    # settle
-    time.sleep(5)
+def wait_teacher_job(teacher: str, poll: float = 20.0) -> None:
+    while teacher_job_busy(teacher):
+        log(f"adopt wait: {teacher} still busy")
+        time.sleep(poll)
+    log(f"adopt wait: {teacher} idle")
 
 
 def recent_ckpt(teacher: str, newer_than: datetime) -> bool:
     ckpt = ROOT / "teachers" / teacher / "ckpt" / "last.pth"
     if not ckpt.exists():
-        # also check newest version ckpt
         versions = ROOT / "teachers" / teacher / "versions"
         if versions.exists():
-            candidates = sorted(versions.glob("*/ckpt/last.pth"), key=lambda p: p.stat().st_mtime, reverse=True)
+            candidates = sorted(
+                versions.glob("*/ckpt/last.pth"),
+                key=lambda p: p.stat().st_mtime,
+                reverse=True,
+            )
             if not candidates:
                 return False
             ckpt = candidates[0]
@@ -149,14 +129,104 @@ def run_teacher(name: str, *extra: str) -> int:
     return int(p.returncode)
 
 
+def ai_qc(teacher: str, phase_key: str) -> dict:
+    out = ROOT / "qc_mouth" / f"{phase_key}_{teacher}.json"
+    cmd = [
+        str(PY),
+        "-u",
+        str(ROOT / "qc_mouth_ai_check.py"),
+        "--teacher",
+        teacher,
+        "--out",
+        str(out),
+    ]
+    log(f"AI-QC EXEC {' '.join(cmd)}")
+    p = subprocess.run(
+        cmd,
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    try:
+        data = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
+    except Exception:
+        data = {}
+    if not data:
+        data = {
+            "ok": False,
+            "reason": f"QC 無結果 stdout={p.stdout[-500:]} stderr={p.stderr[-500:]}",
+            "teacher": teacher,
+            "phase": phase_key,
+        }
+    data["phase"] = phase_key
+    data["qc_exit"] = int(p.returncode)
+    log(f"AI-QC {phase_key}/{teacher}: ok={data.get('ok')} reason={data.get('reason')}")
+    return data
+
+
+def mark_qc_fail(phase_key: str, teacher: str, report: dict) -> None:
+    payload = {
+        "failed_at": datetime.now().isoformat(timespec="seconds"),
+        "phase": phase_key,
+        "teacher": teacher,
+        "report": report,
+        "hint": "先 debug 修正→推 GitHub→5060 pull→重跑 overnight（會從未 done 的 phase 續跑）",
+    }
+    FAIL.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    log(f"QC FAIL written → {FAIL}")
+
+
+def process_phase(key: str, name: str, extra: list[str], need_qc: bool, state: dict, started: datetime) -> int:
+    """Run one phase. Return 0 ok, non-zero stop overnight."""
+    if state.get(key) == "done":
+        log(f"{key}: skip (already done)")
+        return 0
+
+    ran_infer = False
+    if teacher_job_busy(name):
+        log(f"{key}: adopt before exec {name}")
+        wait_teacher_job(name)
+        ran_infer = True  # in-flight job includes infer
+    elif extra and recent_ckpt(name, started):
+        # force-rebuild 已在本次 overnight 完成；色修靠後續 reinfer phase，此處不 QC 舊黃片
+        log(f"{key}: skip (ckpt newer than overnight start); defer color QC to reinfer")
+        state[key] = "done"
+        save_state(state)
+        return 0
+    else:
+        log(f"{key}: start {name} {' '.join(extra)}")
+        rc = run_teacher(name, *extra)
+        log(f"{key}: exit={rc}")
+        if rc != 0:
+            mark_qc_fail(key, name, {"ok": False, "reason": f"run_teacher exit={rc}"})
+            return rc
+        ran_infer = True
+
+    # QC only after a real infer this phase (or adopted job that just finished)
+    if need_qc and ran_infer:
+        report = ai_qc(name, key)
+        if not report.get("ok"):
+            mark_qc_fail(key, name, report)
+            return 2
+
+    state[key] = "done"
+    save_state(state)
+    log(f"{key}: done (QC pass)" if (need_qc and ran_infer) else f"{key}: done")
+    return 0
+
+
 def main() -> int:
     started = datetime.now()
     with LOG.open("a", encoding="utf-8") as f:
         f.write(f"\novernight-start {started.isoformat()}\n")
     if DONE.exists():
         DONE.unlink()
+    if FAIL.exists():
+        FAIL.unlink()
+
     state = load_state()
-    # reset state if older than 12h
     try:
         if state.get("started_at"):
             prev = datetime.fromisoformat(state["started_at"])
@@ -167,52 +237,23 @@ def main() -> int:
     state.setdefault("started_at", started.isoformat())
     save_state(state)
 
-    # If a teacher job is already running (orphan from previous supervisor), do not fight it.
-    for key, name, _extra in PHASES:
+    # Adopt any orphan in-flight teacher jobs for unfinished phases (do not mark done yet).
+    for key, name, _extra, _qc in PHASES:
         if state.get(key) == "done":
             continue
         if teacher_job_busy(name):
-            log(f"{key}: adopt in-flight {name}")
+            log(f"{key}: adopt in-flight {name} (will QC after idle)")
             wait_teacher_job(name)
-            # After in-flight finishes, mark done only if ckpt refreshed or job ended cleanly.
-            state[key] = "done"
-            save_state(state)
-            log(f"{key}: adopted complete")
 
     wait_until_idle("before phases")
 
-    rcs = []
-    for key, name, extra in PHASES:
-        if state.get(key) == "done":
-            log(f"{key}: skip (already done)")
-            rcs.append(0)
-            continue
-        # If somehow a job for this teacher appeared, adopt it.
-        if teacher_job_busy(name):
-            log(f"{key}: adopt before exec {name}")
-            wait_teacher_job(name)
-            state[key] = "done"
-            save_state(state)
-            rcs.append(0)
-            continue
-        # Skip re-train if ckpt already refreshed after this overnight session start
-        # (only for force-rebuild phases that may have finished under an orphan supervisor)
-        if extra and recent_ckpt(name, started.replace(hour=0, minute=0, second=0, microsecond=0)):
-            # today's ckpt exists — still force rebuild unless marked; only skip if mtime after started
-            if recent_ckpt(name, started):
-                log(f"{key}: skip (ckpt newer than overnight start)")
-                state[key] = "done"
-                save_state(state)
-                rcs.append(0)
-                continue
-
-        log(f"{key}: start {name} {' '.join(extra)}")
-        rc = run_teacher(name, *extra)
-        log(f"{key}: exit={rc}")
+    rcs: list[int] = []
+    for key, name, extra, need_qc in PHASES:
+        rc = process_phase(key, name, extra, need_qc, state, started)
         rcs.append(rc)
-        if rc == 0:
-            state[key] = "done"
-            save_state(state)
+        if rc != 0:
+            log(f"STOP overnight after {key} rc={rc}")
+            return rc
 
     try:
         head = subprocess.check_output(
@@ -223,10 +264,13 @@ def main() -> int:
         ).strip()
     except Exception:
         head = "unknown"
-    msg = f"OVERNIGHT DONE {datetime.now().isoformat()} HEAD={head} rc={','.join(map(str, rcs))} state={json.dumps(state, ensure_ascii=False)}"
+    msg = (
+        f"OVERNIGHT DONE {datetime.now().isoformat()} HEAD={head} "
+        f"rc={','.join(map(str, rcs))} state={json.dumps(state, ensure_ascii=False)}"
+    )
     DONE.write_text(msg + "\n", encoding="utf-8")
     log(msg)
-    return 0 if all(r == 0 for r in rcs) else 1
+    return 0
 
 
 if __name__ == "__main__":

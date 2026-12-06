@@ -474,7 +474,8 @@ def _make_side_by_side(left: Path, right: Path, out_mp4: Path, log_cb: Callable[
             "-i", str(left),
             "-i", str(right),
             "-filter_complex",
-            "[0:v]scale=960:540,setsar=1[v0];[1:v]scale=960:540,setsar=1[v1];[v0][v1]hstack=inputs=2[v]",
+            # 1280x720 半邊：對照用，避免舊 960x540 過度下採樣造成「糊」誤判
+            "[0:v]scale=1280:720:flags=lanczos,setsar=1[v0];[1:v]scale=1280:720:flags=lanczos,setsar=1[v1];[v0][v1]hstack=inputs=2[v]",
             "-map", "[v]", "-map", "0:a?",
             "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p",
             "-c:a", "aac", "-ar", str(OUTPUT_AUDIO_SR), "-ac", "1", "-b:a", "128k", "-shortest",
