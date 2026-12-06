@@ -39,6 +39,8 @@ def main() -> None:
         raise SystemExit("raw frame missing")
     mask = build_overlay_mask(raw)
     erased, backend = inpaint_frame(raw, mask)
+    if erased.shape[:2] != raw.shape[:2]:
+        erased = cv2.resize(erased, (raw.shape[1], raw.shape[0]), interpolation=cv2.INTER_LINEAR)
     cv2.imwrite(
         str(out / "r2_mask.jpg"),
         cv2.addWeighted(raw, 0.4, cv2.cvtColor(mask, cv2.COLOR_GRAY2BGR), 0.6, 0),
