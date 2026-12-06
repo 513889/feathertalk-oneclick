@@ -19,6 +19,10 @@ PHASES = [
     ("phase1_zhengguang", "正光老師", ["--force-rebuild"]),
     ("phase2_zhengde", "正德老師", ["--force-rebuild"]),
     ("phase3_zhengyi", "正益老師", []),
+    # 嘴貼色偏修正後：不重訓，只重跑驗證推論，刷新 delivery C / C_vs_A
+    ("phase4_reinfer_zhengguang", "正光老師", []),
+    ("phase5_reinfer_zhengde", "正德老師", []),
+    ("phase6_reinfer_zhengdun", "正墩老師", []),
 ]
 
 
