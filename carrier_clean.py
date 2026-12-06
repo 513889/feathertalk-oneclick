@@ -29,10 +29,11 @@ def clean_overlays_enabled(explicit: bool | None = None) -> bool:
 
 
 def _enlighten_bands(h: int, w: int) -> np.ndarray:
+    """左側標題欄加寬到 ~16%，含黃字內欄；底字幕帶略上移。"""
     m = np.zeros((h, w), np.uint8)
-    m[:, 0 : int(w * 0.095)] = 255
+    m[:, 0 : int(w * 0.16)] = 255
     m[int(h * 0.05) : int(h * 0.70), int(w * 0.91) : w] = 255
-    m[int(h * 0.90) : h, int(w * 0.18) : int(w * 0.82)] = 255
+    m[int(h * 0.86) : h, int(w * 0.12) : int(w * 0.88)] = 255
     return m
 
 
@@ -49,20 +50,24 @@ def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
     edges = cv2.dilate(cv2.Canny(gray, 60, 160), np.ones((3, 3), np.uint8), iterations=1)
     bright = cv2.inRange(gray, 195, 255)
     left = np.zeros((h, w), np.uint8)
-    left[:, 0 : int(w * 0.095)] = 255
+    left[:, 0 : int(w * 0.16)] = 255
     bottom = np.zeros((h, w), np.uint8)
-    bottom[int(h * 0.90) : h, int(w * 0.18) : int(w * 0.82)] = 255
+    bottom[int(h * 0.86) : h, int(w * 0.12) : int(w * 0.88)] = 255
     right = np.zeros((h, w), np.uint8)
     right[int(h * 0.05) : int(h * 0.70), int(w * 0.91) : w] = 255
+    # 左側整條標題帶強制納入（黃字常落在 9%~16% 區，純 yellow∩left 會漏）
+    left_force = np.zeros((h, w), np.uint8)
+    left_force[int(h * 0.02) : int(h * 0.92), 0 : int(w * 0.145)] = 255
     textish = cv2.bitwise_or(
-        cv2.bitwise_and(yellow, left),
+        cv2.bitwise_and(cv2.bitwise_or(yellow, white), left),
         cv2.bitwise_and(cv2.bitwise_or(white, cv2.bitwise_and(bright, edges)), bottom),
     )
+    textish = cv2.bitwise_or(textish, left_force)
     textish = cv2.bitwise_or(textish, cv2.bitwise_and(cv2.bitwise_or(yellow, white), right))
     textish = cv2.bitwise_and(textish, bands)
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
     textish = cv2.morphologyEx(textish, cv2.MORPH_CLOSE, k, iterations=2)
-    textish = cv2.dilate(textish, k, iterations=3)
+    textish = cv2.dilate(textish, k, iterations=4)
     n, labels, stats, _ = cv2.connectedComponentsWithStats(textish, 8)
     clean = np.zeros_like(textish)
     for i in range(1, n):
