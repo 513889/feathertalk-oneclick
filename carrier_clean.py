@@ -34,7 +34,7 @@ def preferred_backend() -> str:
 
 
 def _left_title_mask(bgr: np.ndarray) -> np.ndarray:
-    """左側豎字（黃／白），緊貼字形以保留斜面櫃體。"""
+    """左側豎字（黃／白），盡量貼字形，少膨脹以保留斜面木紋引導。"""
     h, w = bgr.shape[:2]
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     yellow = cv2.bitwise_or(
@@ -46,11 +46,11 @@ def _left_title_mask(bgr: np.ndarray) -> np.ndarray:
         cv2.inRange(hsv, (0, 0, 150), (180, 45, 255)),
     )
     left = np.zeros((h, w), np.uint8)
-    left[:, 0 : int(w * 0.16)] = 255
+    left[:, 0 : int(w * 0.155)] = 255
     m = cv2.bitwise_and(cv2.bitwise_or(yellow, white), left)
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
-    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=2)
-    m = cv2.dilate(m, k, iterations=2)
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=1)
+    m = cv2.dilate(m, k, iterations=1)
     return m
 
 
@@ -84,6 +84,7 @@ def _right_title_mask(bgr: np.ndarray) -> np.ndarray:
 
 
 def _subtitle_mask(bgr: np.ndarray) -> np.ndarray:
+    """底字幕：只蓋中央袍面，避開左右斜櫃。"""
     h, w = bgr.shape[:2]
     hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
     white = cv2.bitwise_or(
@@ -93,15 +94,20 @@ def _subtitle_mask(bgr: np.ndarray) -> np.ndarray:
     gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
     edges = cv2.dilate(cv2.Canny(gray, 50, 150), np.ones((3, 3), np.uint8), iterations=1)
     bright = cv2.inRange(gray, 185, 255)
+    # 中央帶，避開左右櫃
+    x0, x1 = int(w * 0.26), int(w * 0.74)
     bottom = np.zeros((h, w), np.uint8)
-    bottom[int(h * 0.84) : h, int(w * 0.10) : int(w * 0.90)] = 255
+    bottom[int(h * 0.86) : h, x0:x1] = 255
     text = cv2.bitwise_and(cv2.bitwise_or(white, cv2.bitwise_and(bright, edges)), bottom)
-    text = cv2.dilate(text, np.ones((9, 9), np.uint8), iterations=2)
+    text = cv2.dilate(text, np.ones((7, 7), np.uint8), iterations=2)
     force = np.zeros((h, w), np.uint8)
-    force[int(h * 0.90) : int(h * 0.995), int(w * 0.14) : int(w * 0.86)] = 255
+    force[int(h * 0.905) : int(h * 0.995), int(w * 0.30) : int(w * 0.70)] = 255
     m = cv2.bitwise_or(text, force)
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-    return cv2.dilate(cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=2), k, iterations=1)
+    # 再保險：左右 18% 永不進字幕遮罩
+    m[:, : int(w * 0.18)] = 0
+    m[:, int(w * 0.82) :] = 0
+    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (7, 7))
+    return cv2.dilate(cv2.morphologyEx(m, cv2.MORPH_CLOSE, k, iterations=1), k, iterations=1)
 
 
 def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
@@ -112,54 +118,52 @@ def build_overlay_mask(bgr: np.ndarray) -> np.ndarray:
 
 
 def slant_restore_region(bgr: np.ndarray, mask: np.ndarray, *, bias_x: int = 1) -> np.ndarray:
-    """用斜面鄰域複製還原（往畫面內側取樣），避免 LaMa 補出正面櫃。"""
+    """斜面櫃還原：同柱木紋上下借色＋往內側推進，最後 TELEA 補殘洞。"""
     if int(mask.sum()) == 0:
         return bgr
-    out = bgr.copy()
     h, w = bgr.shape[:2]
     m = (mask > 0).astype(np.uint8)
-    # 先用 TELEA 拉結構線（木紋／格線），再以內側乾淨像素覆寫色調
-    seeded = cv2.inpaint(bgr, m * 255, 7, cv2.INPAINT_TELEA)
-    # 水平偏置：左櫃往右取樣、右櫃往左取樣
-    shift = int(np.clip(abs(bias_x), 1, 24))
-    if bias_x >= 0:
-        # 從右側乾淨區往左填
-        ref = np.roll(seeded, -shift, axis=1)
-        ref_ok = np.roll((m == 0).astype(np.uint8), -shift, axis=1)
-    else:
-        ref = np.roll(seeded, shift, axis=1)
-        ref_ok = np.roll((m == 0).astype(np.uint8), shift, axis=1)
-    # 多步累積：逐步把乾淨像素推進遮罩
-    cur = seeded.copy()
+    out = bgr.copy()
+    # 1) 同 x 柱：用最近的乾淨 y 填（保留豎向木紋／斜線連續）
+    ys, xs = np.where(m > 0)
+    for x in np.unique(xs):
+        col_mask = m[:, x] > 0
+        clean = np.where(m[:, x] == 0)[0]
+        if clean.size < 3:
+            continue
+        for y in np.where(col_mask)[0]:
+            j = int(np.argmin(np.abs(clean.astype(np.int32) - y)))
+            # 略往內側借一點，強化斜面連續
+            x2 = int(np.clip(x + (2 if bias_x >= 0 else -2), 0, w - 1))
+            if m[clean[j], x2] == 0:
+                out[y, x] = bgr[clean[j], x2]
+            else:
+                out[y, x] = bgr[clean[j], x]
+            m[y, x] = 0
+    # 2) 殘洞：往內側逐步推進
     cur_m = m.copy()
-    for step in range(1, shift * 3 + 1):
+    for _ in range(28):
         if bias_x >= 0:
-            donor = np.roll(cur, -1, axis=1)
+            donor = np.roll(out, -1, axis=1)
             donor_ok = np.roll((cur_m == 0).astype(np.uint8), -1, axis=1)
         else:
-            donor = np.roll(cur, 1, axis=1)
+            donor = np.roll(out, 1, axis=1)
             donor_ok = np.roll((cur_m == 0).astype(np.uint8), 1, axis=1)
         take = (cur_m > 0) & (donor_ok > 0)
         if not np.any(take):
             break
-        cur[take] = donor[take]
+        out[take] = donor[take]
         cur_m[take] = 0
-    # 剩餘洞：退回 inpaint
     if int(cur_m.sum()) > 0:
-        cur = cv2.inpaint(cur, (cur_m * 255).astype(np.uint8), 5, cv2.INPAINT_NS)
-    # 輕微對齊原圖非遮罩邊界，避免色塊
-    blur_m = cv2.GaussianBlur((m * 255).astype(np.uint8), (0, 0), 1.2).astype(np.float32) / 255.0
-    blur_m = blur_m[..., None]
-    mixed = cur.astype(np.float32) * blur_m + bgr.astype(np.float32) * (1.0 - blur_m)
-    out = mixed.astype(np.uint8)
-    # 非遮罩強制原片
-    keep = m == 0
+        out = cv2.inpaint(out, (cur_m * 255).astype(np.uint8), 4, cv2.INPAINT_TELEA)
+    keep = mask == 0
     out[keep] = bgr[keep]
     return out
 
 
 def match_robe_lighting(original: np.ndarray, cleaned: np.ndarray, mask: np.ndarray) -> np.ndarray:
-    """袍下半對齊上半：目標略暗於上半（下擺自然陰影），避免過亮。"""
+    """袍下半硬對齊上半：目標 = 上半 L − 10，硬貼後只羽化邊緣。"""
+    del original
     if int(mask.sum()) == 0:
         return cleaned
     h, w = cleaned.shape[:2]
@@ -167,12 +171,12 @@ def match_robe_lighting(original: np.ndarray, cleaned: np.ndarray, mask: np.ndar
     lab = cv2.cvtColor(out, cv2.COLOR_BGR2LAB).astype(np.float32)
 
     uy0, uy1 = int(h * 0.52), int(h * 0.78)
-    ux0, ux1 = int(w * 0.28), int(w * 0.72)
+    ux0, ux1 = int(w * 0.30), int(w * 0.70)
     upper = np.zeros((h, w), np.uint8)
     upper[uy0:uy1, ux0:ux1] = 255
     upper = cv2.bitwise_and(upper, cv2.bitwise_not(mask))
     if int(upper.sum()) < 200:
-        ys, xs = np.where(mask > 0)
+        ys = np.where(mask > 0)[0]
         y0 = int(ys.min()) if len(ys) else int(h * 0.85)
         upper = np.zeros((h, w), np.uint8)
         upper[max(0, y0 - int(h * 0.12)) : y0, ux0:ux1] = 255
@@ -181,21 +185,24 @@ def match_robe_lighting(original: np.ndarray, cleaned: np.ndarray, mask: np.ndar
     u = upper > 0
     mu_u = float(lab[:, :, 0][u].mean())
     mu_m = float(lab[:, :, 0][m].mean())
-    # 下半目標 = 上半 - 8（自然偏暗）；不要抬亮
-    target = mu_u - 8.0
-    delta = target - mu_m
-    lab[:, :, 0][m] = np.clip(lab[:, :, 0][m] + delta, 0, 255)
-
+    target = mu_u - 10.0
+    lab[:, :, 0][m] = np.clip(lab[:, :, 0][m] + (target - mu_m), 0, 255)
     for c in (1, 2):
         mu_uc = float(lab[:, :, c][u].mean())
         mu_mc = float(lab[:, :, c][m].mean())
-        lab[:, :, c][m] = np.clip(lab[:, :, c][m] + (mu_uc - mu_mc) * 0.9, 0, 255)
+        lab[:, :, c][m] = np.clip(lab[:, :, c][m] + (mu_uc - mu_mc), 0, 255)
 
     matched = cv2.cvtColor(np.clip(lab, 0, 255).astype(np.uint8), cv2.COLOR_LAB2BGR)
-    # 少混結構，避免把 LaMa 亮塊留住
-    mask_f = cv2.GaussianBlur(mask, (0, 0), 1.6).astype(np.float32) / 255.0
-    mask_f = mask_f[..., None]
-    return (matched.astype(np.float32) * mask_f + out.astype(np.float32) * (1.0 - mask_f)).astype(np.uint8)
+    hard = out.copy()
+    hard[m] = matched[m]
+    # 只羽化遮罩邊緣，避免中心亮度被軟混合拉回
+    edge = cv2.subtract(cv2.dilate(mask, np.ones((3, 3), np.uint8), 1), cv2.erode(mask, np.ones((3, 3), np.uint8), 1))
+    if int(edge.sum()) > 0:
+        ef = cv2.GaussianBlur(edge, (0, 0), 1.0).astype(np.float32) / 255.0
+        ef = ef[..., None]
+        hard = (matched.astype(np.float32) * ef + hard.astype(np.float32) * (1.0 - ef)).astype(np.uint8)
+        hard[m & (edge == 0)] = matched[m & (edge == 0)]
+    return hard
 
 
 def _gentle_sharpen_masked(bgr: np.ndarray, mask: np.ndarray) -> np.ndarray:
@@ -271,8 +278,16 @@ def process_frame(frame: np.ndarray, frame_idx: int = 0) -> tuple[np.ndarray, st
 
     # 字幕：LaMa（或 opencv）
     sub_cleaned, backend = inpaint_lama(out, sub_m)
+    # LaMa 常 pad 到 8 的倍數：置中裁回，避免拉伸改變光影
     if sub_cleaned.shape[0] != h or sub_cleaned.shape[1] != w:
-        sub_cleaned = cv2.resize(sub_cleaned, (w, h), interpolation=cv2.INTER_LINEAR)
+        sh, sw = sub_cleaned.shape[:2]
+        y0 = max(0, (sh - h) // 2)
+        x0 = max(0, (sw - w) // 2)
+        crop = sub_cleaned[y0 : y0 + h, x0 : x0 + w]
+        if crop.shape[0] == h and crop.shape[1] == w:
+            sub_cleaned = crop
+        else:
+            sub_cleaned = cv2.resize(sub_cleaned, (w, h), interpolation=cv2.INTER_LINEAR)
     # 只在字幕遮罩內採用
     sm = sub_m > 0
     out[sm] = sub_cleaned[sm]
