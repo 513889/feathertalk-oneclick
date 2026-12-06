@@ -329,6 +329,7 @@ async def api_infer(
     mode: str = Form("prod"),
     carrier_source: str = Form("auto"),
     carrier_page_url: str = Form(""),
+    clean_overlays: str = Form(""),
 ) -> dict[str, Any]:
     jid = f"infer_{uuid.uuid4().hex[:10]}"
     j_up = UPLOADS_DIR / jid
@@ -352,6 +353,14 @@ async def api_infer(
 
     mode_key = "trial" if mode.strip().lower().startswith("trial") else "prod"
     src_key = (carrier_source or "auto").strip().lower()
+    clean_flag: bool | None
+    _co = (clean_overlays or "").strip().lower()
+    if _co in ("1", "true", "yes", "on"):
+        clean_flag = True
+    elif _co in ("0", "false", "no", "off"):
+        clean_flag = False
+    else:
+        clean_flag = None
     _job_update(
         jid,
         type="infer",
@@ -359,6 +368,7 @@ async def api_infer(
         teacher_id=teacher_id,
         mode=mode_key,
         carrier_source=src_key,
+        clean_overlays=clean_flag,
         logs=[],
     )
 
@@ -375,6 +385,7 @@ async def api_infer(
                 mode=mode_key,
                 carrier_source=src_key,
                 carrier_page_url=carrier_page_url.strip() or None,
+                clean_overlays=clean_flag,
             )
             _job_update(jid, status="DONE", result=res)
         except Exception as e:

@@ -26,6 +26,7 @@ from library_versions import (
     resolve_version,
     set_active_version,
 )
+from carrier_clean import maybe_clean_carrier
 from delivery_store import archive_outputs
 from local_gpu_runner import DEFAULT_FT_DIR, infer_local, train_teacher_local
 from media_utils import (
@@ -444,8 +445,12 @@ def _prepare_infer_carrier(
     jdir: Path,
     log_cb: Callable[[str], None],
     label: str,
+    clean_overlays: bool | None = None,
 ) -> Path:
-    """長片取最長講者連續段，正規化成 1080p25 無聲載體核心。"""
+    """長片取最長講者連續段，正規化成 1080p25 無聲載體核心。
+
+    clean_overlays=True／環境變數 FT_CLEAN_CATALOG_A=1 時，會抹除標題／字幕後再當推論載體。
+    """
     try:
         runs = detect_speaker_segments(Path(src))
     except Exception:
@@ -460,6 +465,9 @@ def _prepare_infer_carrier(
         )
     else:
         normalize_video_1080p25(Path(src), prepared, keep_audio=False)
+    prepared = maybe_clean_carrier(
+        prepared, jdir, log_cb, clean_overlays=clean_overlays, label=label
+    )
     log_cb(f"載體已備妥（{label}）：{prepared.name}")
     return prepared
 
@@ -497,6 +505,7 @@ def run_lipsync_job(
     mode: str = "prod",
     carrier_source: str = "auto",
     carrier_page_url: str | None = None,
+    clean_overlays: bool | None = None,
 ) -> dict[str, Any]:
     """
     對嘴推論（試產／量產）：
@@ -532,7 +541,13 @@ def run_lipsync_job(
             raise ValueError("已選「自己提供載體」，但未上傳影片。")
         carrier_label = "自備正面半身載體"
         log_cb(f"步驟 2/5：{carrier_label}")
-        carrier_src = _prepare_infer_carrier(src=Path(carrier_mp4), jdir=jdir, log_cb=log_cb, label=carrier_label)
+        carrier_src = _prepare_infer_carrier(
+            src=Path(carrier_mp4),
+            jdir=jdir,
+            log_cb=log_cb,
+            label=carrier_label,
+            clean_overlays=clean_overlays,
+        )
     elif src_key == "catalog" or (src_key == "auto" and carrier_page_url):
         url = (carrier_page_url or "").strip()
         if not url:
@@ -550,7 +565,21 @@ def run_lipsync_job(
         raw = jdir / "carrier_catalog_raw.mp4"
         download_video_1080p(url, raw)
         carrier_label = f"目錄集數載體（{url}）"
-        carrier_src = _prepare_infer_carrier(src=raw, jdir=jdir, log_cb=log_cb, label=carrier_label)
+        # 集數載體預設去字卡；FT_CLEAN_CATALOG_A=0 或 clean_overlays=False 可關
+        if clean_overlays is None:
+            import os as _os
+
+            _env = _os.environ.get("FT_CLEAN_CATALOG_A", "1").strip().lower()
+            catalog_clean = _env not in ("0", "false", "no", "off")
+        else:
+            catalog_clean = bool(clean_overlays)
+        carrier_src = _prepare_infer_carrier(
+            src=raw,
+            jdir=jdir,
+            log_cb=log_cb,
+            label=carrier_label,
+            clean_overlays=catalog_clean,
+        )
     else:
         # library / auto fallback
         carrier_label = f"參數庫驗證載體 A_carrier（版本 {ver.get('id')}）"
