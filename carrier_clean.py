@@ -307,8 +307,11 @@ def inpaint_frame(bgr: np.ndarray, mask: np.ndarray) -> tuple[np.ndarray, str]:
 
 def process_frame(frame: np.ndarray, frame_idx: int = 0) -> tuple[np.ndarray, str]:
     """單幀：字幕 LaMa → 袍光影 → 左右銳利重繪貼回。"""
+    h, w = frame.shape[:2]
     sub_m = _subtitle_mask(frame)
     cleaned, backend = inpaint_frame(frame, sub_m)
+    if cleaned.shape[0] != h or cleaned.shape[1] != w:
+        cleaned = cv2.resize(cleaned, (w, h), interpolation=cv2.INTER_LINEAR)
     cleaned = match_robe_lighting(frame, cleaned, sub_m)
     cleaned = redraw_left_cabinet(cleaned, frame_idx=frame_idx)
     cleaned = redraw_right_bookshelf(cleaned, frame_idx=frame_idx)
