@@ -12,6 +12,9 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+import cv2
+import numpy as np
+
 from autodl_runner import infer_on_autodl, train_teacher_on_autodl
 from a_quality import (
     assess_visual_quality,
@@ -50,6 +53,7 @@ from rules import (
     A_REQUIRE_AUDIO,
     A_TRAIN_MIN_SEC,
     A_TRAIN_RECOMMENDED_SEC,
+    A_INFER_SHARP_MIN,
     OUTPUT_AUDIO_SR,
 )
 
@@ -60,18 +64,77 @@ TEACHERS_DIR.mkdir(parents=True, exist_ok=True)
 JOBS_DIR.mkdir(parents=True, exist_ok=True)
 
 
-def _assert_a_source_quality(dl_info: dict[str, Any], page_url: str = "") -> None:
-    """A 入庫前畫面／音訊硬門檻（母片會重複用於之後所有推論）。"""
+def _assert_a_source_quality(
+    dl_info: dict[str, Any],
+    page_url: str = "",
+    *,
+    require_audio: bool | None = None,
+) -> None:
+    """A 來源畫面硬門檻：入庫訓練與推論載體共用。
+
+    只認「檔案標示為 1920x1080」不夠——360p 拉上的假 1080 也會長這樣。
+    推論路徑另用銳度閘門擋假高清（見 _assert_infer_carrier_quality）。
+    """
     width = int(dl_info.get("width") or 0)
     height = int(dl_info.get("height") or 0)
     has_audio = bool(dl_info.get("has_audio"))
     label = page_url or "A 來源"
     if width < A_MIN_WIDTH or height < A_MIN_HEIGHT:
         raise ValueError(
-            f"{label} 解析度 {width}x{height} 低於 A 入庫標準 {A_MIN_WIDTH}x{A_MIN_HEIGHT}。"
+            f"{label} 解析度 {width}x{height} 低於 A 標準 {A_MIN_WIDTH}x{A_MIN_HEIGHT}。"
+            f"禁止用低清放大冒充 1080p；請改抓真 1080p 再跑。"
         )
-    if A_REQUIRE_AUDIO and not has_audio:
+    need_audio = A_REQUIRE_AUDIO if require_audio is None else bool(require_audio)
+    if need_audio and not has_audio:
         raise ValueError(f"{label} 無音訊軌，無法保證音畫同步訓練，拒絕入庫。")
+
+
+def _face_sharpness_median(mp4: Path, times: tuple[float, ...] = (5.0, 20.0, 40.0, 60.0, 90.0)) -> float:
+    """談話臉區 Laplacian 中位；經文字卡（超高銳度）剔除。"""
+    cap = cv2.VideoCapture(str(mp4))
+    if not cap.isOpened():
+        return 0.0
+    vals: list[float] = []
+    try:
+        for t in times:
+            cap.set(cv2.CAP_PROP_POS_MSEC, float(t) * 1000.0)
+            ok, fr = cap.read()
+            if not ok:
+                continue
+            h, w = fr.shape[:2]
+            face = fr[int(h * 0.18) : int(h * 0.62), int(w * 0.30) : int(w * 0.70)]
+            if face.size < 100:
+                continue
+            g = cv2.cvtColor(face, cv2.COLOR_BGR2GRAY).astype(np.float32)
+            if float(g.std()) < 12.0:
+                continue
+            sh = float(cv2.Laplacian(g, cv2.CV_32F).var())
+            if sh > 400.0:
+                continue
+            vals.append(sh)
+    finally:
+        cap.release()
+    if not vals:
+        return 0.0
+    return float(np.median(vals))
+
+
+def _assert_infer_carrier_quality(src: Path, *, label: str, log_cb: Callable[[str], None] | None = None) -> None:
+    """推論載體硬閘：必須真 1080p，且臉銳度不得像「低清拉大」。"""
+    info = ffprobe_info(Path(src))
+    # 推論載體可無音（常靜音）；解析度仍硬擋
+    _assert_a_source_quality(info, page_url=label, require_audio=False)
+    sharp = _face_sharpness_median(Path(src))
+    if log_cb:
+        log_cb(
+            f"載體畫質檢查：{info.get('width')}x{info.get('height')} "
+            f"臉銳度~{sharp:.1f}（推論下限 {A_INFER_SHARP_MIN:.0f}）"
+        )
+    if sharp > 0.0 and sharp < float(A_INFER_SHARP_MIN):
+        raise ValueError(
+            f"{label} 臉銳度 {sharp:.1f} < 推論下限 {A_INFER_SHARP_MIN:.0f}。"
+            f"很像低清放大的假 1080p（例如 360p→1920x1080）。請改用真 1080p 原片重切 A，禁止繼續推論。"
+        )
 
 
 def _use_local_gpu() -> bool:
@@ -132,9 +195,19 @@ def list_teachers() -> list[dict[str, Any]]:
     items = []
     for p in sorted(TEACHERS_DIR.glob("*/profile.json")):
         try:
-            items.append(json.loads(p.read_text(encoding="utf-8")))
+            j = json.loads(p.read_text(encoding="utf-8-sig"))
         except Exception:
             continue
+        tid = p.parent.name
+        clean_p = Path(j.get("a_carrier_clean_path") or (p.parent / "A_carrier_clean.mp4"))
+        raw_p = Path(j.get("a_carrier_raw_path") or (p.parent / "A_carrier_raw.mp4"))
+        j["id"] = j.get("id") or tid
+        j["has_clean_carrier"] = clean_p.exists() and clean_p.stat().st_size > 100_000
+        j["has_raw_carrier"] = raw_p.exists() and raw_p.stat().st_size > 100_000
+        j["carrier_clean_status"] = (j.get("carrier_clean") or {}).get("status") or (
+            "READY" if j["has_clean_carrier"] else "MISSING"
+        )
+        items.append(j)
     return items
 
 
@@ -142,7 +215,7 @@ def load_teacher(tid: str) -> dict[str, Any]:
     prof = TEACHERS_DIR / tid / "profile.json"
     if not prof.exists():
         raise FileNotFoundError(f"找不到老師數據庫：{tid}")
-    return json.loads(prof.read_text(encoding="utf-8"))
+    return json.loads(prof.read_text(encoding="utf-8-sig"))
 
 
 def save_teacher(tid: str, data: dict[str, Any]) -> None:
@@ -446,27 +519,55 @@ def _prepare_infer_carrier(
     log_cb: Callable[[str], None],
     label: str,
     clean_overlays: bool | None = None,
+    book_image_path: Path | None = None,
+    no_book: bool = False,
 ) -> Path:
     """長片取最長講者連續段，正規化成 1080p25 無聲載體核心。
 
     clean_overlays=True／環境變數 FT_CLEAN_CATALOG_A=1 時，會抹除標題／字幕後再當推論載體。
     """
-    try:
-        runs = detect_speaker_segments(Path(src))
-    except Exception:
-        runs = []
+    from rules import A_CARRIER_MIN_SEC, A_CARRIER_TARGET_SEC
+
     prepared = jdir / "infer_carrier_source.mp4"
-    if runs:
-        longest = max(runs, key=lambda r: r[1] - r[0])
-        c0 = float(longest[0] + 1)
-        cdur = min(float(longest[1] - longest[0] - 2), 120.0)
+    # 硬閘：非真 1080／假高清（低清放大）一律停，禁止 normalize 後再跑
+    _assert_infer_carrier_quality(Path(src), label=label, log_cb=log_cb)
+    src_info = ffprobe_info(Path(src))
+    src_dur = float(src_info.get("duration") or 0.0)
+    # 已提供足夠長的乾淨載體：整段使用，不再被講者偵測裁短
+    if clean_overlays is False and src_dur >= float(A_CARRIER_MIN_SEC):
+        use_dur = min(src_dur, float(A_CARRIER_TARGET_SEC))
+        log_cb(f"載體已達 {src_dur:.1f}s（≥{A_CARRIER_MIN_SEC:.0f}s），整段使用 {use_dur:.1f}s（不裁講者段）")
         normalize_video_1080p25(
-            Path(src), prepared, keep_audio=False, start_sec=c0, duration_sec=max(cdur, 30.0)
+            Path(src), prepared, keep_audio=False, start_sec=0.0, duration_sec=use_dur
         )
     else:
-        normalize_video_1080p25(Path(src), prepared, keep_audio=False)
+        try:
+            runs = detect_speaker_segments(Path(src))
+        except Exception:
+            runs = []
+        if runs:
+            longest = max(runs, key=lambda r: r[1] - r[0])
+            c0 = float(longest[0] + 1)
+            raw_len = float(longest[1] - longest[0] - 2)
+            cdur = min(raw_len, float(A_CARRIER_TARGET_SEC))
+            cdur = max(cdur, min(raw_len, float(A_CARRIER_MIN_SEC)))
+            if cdur < float(A_CARRIER_MIN_SEC):
+                log_cb(
+                    f"警告：最長講者段僅 {cdur:.1f}s，低於建議下限 {A_CARRIER_MIN_SEC:.0f}s；仍繼續（短於 B 會 pingpong）"
+                )
+            normalize_video_1080p25(
+                Path(src), prepared, keep_audio=False, start_sec=c0, duration_sec=max(cdur, 30.0)
+            )
+        else:
+            normalize_video_1080p25(Path(src), prepared, keep_audio=False)
     prepared = maybe_clean_carrier(
-        prepared, jdir, log_cb, clean_overlays=clean_overlays, label=label
+        prepared,
+        jdir,
+        log_cb,
+        clean_overlays=clean_overlays,
+        label=label,
+        book_image_path=book_image_path,
+        no_book=no_book,
     )
     log_cb(f"載體已備妥（{label}）：{prepared.name}")
     return prepared
@@ -506,13 +607,47 @@ def run_lipsync_job(
     carrier_source: str = "auto",
     carrier_page_url: str | None = None,
     clean_overlays: bool | None = None,
+    *,
+    greenscreen_mp4: Path | None = None,
+    background_image: Path | None = None,
+    book_image_path: Path | None = None,
+    no_book: bool = False,
+    title_left_main: str = "",
+    title_left_sub: str = "",
+    title_right: str = "",
+    title_right_start_sec: float = 0.0,
+    title_right_end_sec: float | None = None,
+    title_right_interval_sec: float = 0.0,
+    title_right_show_sec: float = 3.0,
+    title_left_main_image: Path | None = None,
+    title_left_sub_image: Path | None = None,
+    title_right_image: Path | None = None,
+    transcript_path: Path | None = None,
+    transcript_burn: bool = False,
+    transcript_help_timing: bool = False,
+    transcript_archive: bool = False,
+    transplant_b_overlays: bool = False,
+    bookend_intro: Path | None = None,
+    bookend_opening: Path | None = None,
+    bookend_closing: Path | None = None,
+    bookend_outro: Path | None = None,
+    bookend_xfade_sec: float | None = None,
+    overlay_regions_path: Path | None = None,
 ) -> dict[str, Any]:
     """
     對嘴推論（試產／量產）：
-    - mode=trial：量產前驗證；載體可用參數庫 A_carrier、目錄集數 A、或自備片
-    - mode=prod：正式量產；建議自備正面半身載體 + 外部音訊 B
-    - 成片與 C/B（或 C/A）對照片會歸檔到可設定的輸出倉庫（非寫死槽位）
+    - library／library_clean：用參數庫已烘焙乾淨母片（不去字）
+    - library_raw：用原片再跑去字（驗收去字）
+    - catalog：下載集數後強制去字
+    - upload／greenscreen：自備載體／綠幕合成
+    - 本集字卡在對嘴完成後再疊到成片畫面
+    - transplant_b_overlays：把 B 畫面字幕／字卡移植到 C
+    - bookend_*：片頭／開場白／結尾語／片尾依序接到 C 前後（段間交叉淡化）
     """
+    from catalog_overlay import CatalogTitles, apply_catalog_titles, load_overlay_layout
+    from chroma_composite import composite_greenscreen_to_bg
+    from transcript_util import parse_transcript, save_timing_sidecar, burn_subtitles_ffmpeg
+
     teacher = load_teacher(teacher_id)
     teacher = migrate_legacy_to_version_if_needed(TEACHERS_DIR / teacher_id, teacher)
     save_teacher(teacher_id, teacher)
@@ -528,7 +663,37 @@ def run_lipsync_job(
     jdir = JOBS_DIR / job_id
     jdir.mkdir(parents=True, exist_ok=True)
 
-    log_cb(f"步驟 1/5：抽取 B 音訊（16kHz 單聲道）…［模式={'試產驗證' if mode_key=='trial' else '正式量產'}］")
+    # 死規矩：禁止 A 從本次 B 倒切／同檔
+    from rules import assert_carrier_not_sliced_from_b
+
+    assert_carrier_not_sliced_from_b(carrier_mp4, b_input_path)
+
+    # 逐字稿先收檔（A/B/C 皆可選）
+    transcript_meta: dict[str, Any] = {}
+    if transcript_path and Path(transcript_path).exists():
+        archived_tr = jdir / f"B_transcript{Path(transcript_path).suffix.lower() or '.txt'}"
+        if Path(transcript_path).resolve() != archived_tr.resolve():
+            shutil.copy2(transcript_path, archived_tr)
+        transcript_meta = {
+            "path": str(archived_tr),
+            "burn": bool(transcript_burn),
+            "help_timing": bool(transcript_help_timing),
+            "archive": bool(transcript_archive) or True,
+        }
+        log_cb(f"已收 B 逐字稿／字幕：{archived_tr.name}（燒字幕={transcript_burn} 對時={transcript_help_timing}）")
+        if transcript_help_timing or transcript_archive or transcript_burn:
+            try:
+                cues = parse_transcript(archived_tr)
+                save_timing_sidecar(cues, jdir / "B_transcript_cues.json")
+                log_cb(f"逐字稿解析 {len(cues)} 段 → B_transcript_cues.json")
+            except Exception as e:
+                log_cb(f"逐字稿解析警告：{e}")
+        transcript_path = archived_tr
+
+    log_cb(
+        f"步驟 1/5：抽取 B 音訊（16kHz 單聲道）… "
+        f"[模式={'試產驗證' if mode_key=='trial' else '正式量產'}]"
+    )
     b_wav = jdir / "B_drive_16k.wav"
     b_dur = extract_wav_16k(b_input_path, b_wav)
     if b_dur < 1.0:
@@ -536,9 +701,48 @@ def run_lipsync_job(
 
     carrier_label = ""
     carrier_src: Path
-    if src_key in ("upload", "provided") or (src_key == "auto" and carrier_mp4 and Path(carrier_mp4).exists()):
+    has_chroma = bool(
+        greenscreen_mp4
+        and background_image
+        and Path(greenscreen_mp4).exists()
+        and Path(background_image).exists()
+    )
+    # 綠幕＋靜態背景 → 乾淨載體（不再跑去字卡）
+    use_chroma = src_key in ("greenscreen", "chroma") or (
+        has_chroma and src_key in ("upload", "provided", "auto") and not (carrier_mp4 and Path(carrier_mp4).exists())
+    )
+    if use_chroma:
+        if not has_chroma:
+            raise ValueError("綠幕模式需要同時提供綠幕影片與背景圖。")
+        src_key = "greenscreen"
+        composed = jdir / "carrier_greenscreen_composed.mp4"
+        log_cb("步驟 2/5：綠幕＋背景圖合成乾淨載體（不含原集數字卡）")
+        composite_greenscreen_to_bg(Path(greenscreen_mp4), Path(background_image), composed, log_cb=log_cb)
+        carrier_label = "綠幕合成載體"
+        carrier_src = _prepare_infer_carrier(
+            src=composed,
+            jdir=jdir,
+            log_cb=log_cb,
+            label=carrier_label,
+            clean_overlays=False,
+        )
+    elif has_chroma and src_key in ("upload", "provided") and carrier_mp4 and Path(carrier_mp4).exists():
+        # 同時丟了現成載體＋綠幕時：以綠幕合成為準（更接近「一條龍做集數感」）
+        src_key = "greenscreen"
+        composed = jdir / "carrier_greenscreen_composed.mp4"
+        log_cb("步驟 2/5：偵測到綠幕＋背景圖，改走合成載體（略過現成載體片）")
+        composite_greenscreen_to_bg(Path(greenscreen_mp4), Path(background_image), composed, log_cb=log_cb)
+        carrier_label = "綠幕合成載體"
+        carrier_src = _prepare_infer_carrier(
+            src=composed,
+            jdir=jdir,
+            log_cb=log_cb,
+            label=carrier_label,
+            clean_overlays=False,
+        )
+    elif src_key in ("upload", "provided") or (src_key == "auto" and carrier_mp4 and Path(carrier_mp4).exists()):
         if not carrier_mp4 or not Path(carrier_mp4).exists():
-            raise ValueError("已選「自己提供載體」，但未上傳影片。")
+            raise ValueError("已選「自己提供載體」，但未上傳影片（或改提供綠幕＋背景圖）。")
         carrier_label = "自備正面半身載體"
         log_cb(f"步驟 2/5：{carrier_label}")
         carrier_src = _prepare_infer_carrier(
@@ -547,6 +751,8 @@ def run_lipsync_job(
             log_cb=log_cb,
             label=carrier_label,
             clean_overlays=clean_overlays,
+            book_image_path=book_image_path,
+            no_book=no_book,
         )
     elif src_key == "catalog" or (src_key == "auto" and carrier_page_url):
         url = (carrier_page_url or "").strip()
@@ -565,31 +771,140 @@ def run_lipsync_job(
         raw = jdir / "carrier_catalog_raw.mp4"
         download_video_1080p(url, raw)
         carrier_label = f"目錄集數載體（{url}）"
-        # 集數載體預設去字卡；FT_CLEAN_CATALOG_A=0 或 clean_overlays=False 可關
-        if clean_overlays is None:
-            import os as _os
-
-            _env = _os.environ.get("FT_CLEAN_CATALOG_A", "1").strip().lower()
-            catalog_clean = _env not in ("0", "false", "no", "off")
-        else:
-            catalog_clean = bool(clean_overlays)
+        # 無綠幕：一律 R10 去舊字卡，還原背景／袍／動作 → 乾淨載體再推論
+        log_cb("目錄集數：強制 R10 去字卡（還原莊嚴底與袍），再當推論載體")
         carrier_src = _prepare_infer_carrier(
             src=raw,
             jdir=jdir,
             log_cb=log_cb,
             label=carrier_label,
-            clean_overlays=catalog_clean,
+            clean_overlays=True,
+            book_image_path=book_image_path,
+            no_book=no_book,
+        )
+    elif src_key in ("library_raw", "library_reclean"):
+        # 參數庫「原片現抹」：用未去字 RAW 再跑去字（驗收去字規則）
+        raw = Path(
+            ver.get("a_carrier_raw_path")
+            or teacher.get("a_carrier_raw_path")
+            or ver.get("a_carrier_path")
+            or teacher.get("a_carrier_path")
+            or ""
+        )
+        if not raw.exists():
+            raise FileNotFoundError(f"找不到參數庫原片（RAW）：{raw}")
+        carrier_label = f"參數庫原片現抹（版本 {ver.get('id')}）"
+        log_cb(f"步驟 2/5：{carrier_label} → 強制去標題／字幕")
+        carrier_src = _prepare_infer_carrier(
+            src=raw,
+            jdir=jdir,
+            log_cb=log_cb,
+            label=carrier_label,
+            clean_overlays=True,
+            book_image_path=book_image_path,
+            no_book=no_book,
         )
     else:
-        # library / auto fallback
-        carrier_label = f"參數庫驗證載體 A_carrier（版本 {ver.get('id')}）"
-        log_cb(f"步驟 2/5：{carrier_label}")
-        carrier_src = Path(ver.get("a_carrier_path") or teacher["a_carrier_path"])
-        if not carrier_src.exists():
-            raise FileNotFoundError(f"找不到參數庫驗證載體：{carrier_src}")
+        # library / library_clean / auto fallback → 優先用已烘焙的乾淨母片
+        clean = Path(
+            ver.get("a_carrier_clean_path")
+            or teacher.get("a_carrier_clean_path")
+            or ""
+        )
+        default = Path(ver.get("a_carrier_path") or teacher.get("a_carrier_path") or "")
+        if clean.exists():
+            carrier_label = f"參數庫乾淨母片（版本 {ver.get('id')}）"
+            log_cb(f"步驟 2/5：{carrier_label}（已去標題／字幕，不再重抹）")
+            carrier_src = _prepare_infer_carrier(
+                src=clean,
+                jdir=jdir,
+                log_cb=log_cb,
+                label=carrier_label,
+                clean_overlays=False,
+                book_image_path=book_image_path,
+                no_book=no_book,
+            )
+        else:
+            if not default.exists():
+                raise FileNotFoundError(f"找不到參數庫載體：{default}")
+            carrier_label = f"參數庫載體（尚未烘焙乾淨母片；版本 {ver.get('id')}）"
+            log_cb(f"步驟 2/5：{carrier_label} → 臨時去字（建議稍後 bake_clean_carrier）")
+            carrier_src = _prepare_infer_carrier(
+                src=default,
+                jdir=jdir,
+                log_cb=log_cb,
+                label=carrier_label,
+                clean_overlays=True,
+                book_image_path=book_image_path,
+                no_book=no_book,
+            )
+
+    layout = load_overlay_layout(overlay_regions_path)
+    if layout:
+        # 歸檔到 job 目錄，方便 QC／重跑
+        try:
+            (jdir / "overlay_regions.json").write_text(
+                json.dumps(layout, ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
+    titles = CatalogTitles(
+        left_main=title_left_main or "",
+        left_sub=title_left_sub or "",
+        right_title=title_right or "",
+        right_start_sec=float(title_right_start_sec or 0.0),
+        right_end_sec=title_right_end_sec,
+        right_interval_sec=float(title_right_interval_sec or 0.0),
+        right_show_sec=float(title_right_show_sec or 3.0),
+        left_main_image=title_left_main_image,
+        left_sub_image=title_left_sub_image,
+        right_title_image=title_right_image,
+        layout=layout,
+    )
+    has_titles = any(
+        [
+            titles.left_main.strip(),
+            titles.left_sub.strip(),
+            titles.right_title.strip(),
+            titles.left_main_image,
+            titles.left_sub_image,
+            titles.right_title_image,
+        ]
+    )
 
     if mode_key == "prod" and src_key in ("library", "catalog"):
         log_cb("提醒：正式量產仍建議改用自備正面半身載體；本次依你的選擇繼續。")
+
+    # 有 B 對照且開啟對齊時：先把 A 載體清晰／銳利／亮度拉近 B，再 pingpong／推論
+    look_on = os.environ.get("FT_MATCH_LOOK_TO_B", "1").strip().lower() not in (
+        "0",
+        "false",
+        "False",
+        "no",
+        "off",
+    )
+    b_ref_norm_early: Path | None = None
+    if look_on and b_ref_video_path and Path(b_ref_video_path).exists():
+        try:
+            from look_match import match_look_to_ref
+
+            b_ref_norm_early = jdir / "B_ref_1080p25.mp4"
+            if not b_ref_norm_early.exists() or b_ref_norm_early.stat().st_size < 1024:
+                normalize_video_1080p25(
+                    Path(b_ref_video_path),
+                    b_ref_norm_early,
+                    keep_audio=False,
+                    start_sec=0.0,
+                    duration_sec=b_dur,
+                )
+            a_matched = jdir / "A_carrier_lookmatched.mp4"
+            match_look_to_ref(carrier_src, b_ref_norm_early, a_matched, log_cb=log_cb, force=True)
+            if a_matched.exists() and a_matched.stat().st_size > 1024:
+                carrier_src = a_matched
+                log_cb(f"推論前已對齊 A→B 清晰／銳利／亮度：{a_matched.name}")
+        except Exception as e:
+            log_cb(f"推論前對齊 A 失敗（沿用原載體）：{e}")
 
     carrier_ext = jdir / "A_carrier_extended_1080p25.mp4"
     ext_info = build_pingpong_carrier(carrier_src, target_sec=b_dur, out_mp4=carrier_ext)
@@ -622,6 +937,26 @@ def run_lipsync_job(
             auto_poweroff=True,
         )
 
+    # 畫面環節：本集字卡加在對嘴成片上（載體推論時保持乾淨、無字卡）
+    if has_titles:
+        titled_c = jdir / "C_1080p25_titled.mp4"
+        try:
+            out_c = apply_catalog_titles(out_c, titled_c, titles, log_cb=log_cb)
+            log_cb("已在成片疊加本集字卡（左主／副標＋右定時標）")
+        except Exception as e:
+            log_cb(f"疊加字卡失敗（成片仍保留無字卡版）：{e}")
+
+    # 可選：把逐字稿當字幕燒進成片畫面
+    if transcript_burn and transcript_path and Path(transcript_path).exists():
+        burned = jdir / "C_1080p25_sub.mp4"
+        try:
+            burn_subtitles_ffmpeg(out_c, Path(transcript_path), burned, log_cb=log_cb)
+            if burned.exists():
+                out_c = burned
+                log_cb("已把逐字稿當字幕燒進成片畫面")
+        except Exception as e:
+            log_cb(f"燒字幕失敗（成片仍保留無字幕版）：{e}")
+
     log_cb("步驟 4/5：品管計分、合成對照片...")
     report_txt = jdir / "report.txt"
     report_md = jdir / "qc_scorecard.md"
@@ -631,48 +966,157 @@ def run_lipsync_job(
         b_ref_norm = jdir / "B_ref_1080p25.mp4"
         normalize_video_1080p25(Path(b_ref_video_path), b_ref_norm, keep_audio=False, start_sec=0.0, duration_sec=b_dur)
 
-    metrics = evaluate_output_and_write_report(
-        c_mp4=out_c,
-        b_wav=b_wav,
-        report_txt=report_txt,
-        metrics_json=metrics_json,
-        teacher_name=teacher["name"],
-        used_pingpong=ext_info["used_pingpong"],
-        b_ref_mp4=b_ref_norm,
-        report_md=report_md,
-    )
-    log_cb(
-        f"品管評分 {metrics.get('qc_score')}/{metrics.get('qc_score_max')} "
-        f"（等級 {metrics.get('qc_grade')}）｜判定：{metrics.get('verdict')}"
-    )
+    # 對齊 B 清晰度／銳利度／亮度（A 常比 B 軟；與抹字無關）
+    if b_ref_norm and b_ref_norm.exists():
+        try:
+            from look_match import match_look_to_ref
+
+            matched = jdir / "C_1080p25_lookmatched.mp4"
+            if look_on:
+                match_look_to_ref(out_c, b_ref_norm, matched, log_cb=log_cb, force=True)
+                if matched.exists() and matched.stat().st_size > 1024:
+                    # 以對齊後版本作為正式 C（保留 raw 供排查）
+                    raw_keep = jdir / "C_1080p25_prelook.mp4"
+                    try:
+                        if out_c.exists() and out_c.resolve() != raw_keep.resolve():
+                            shutil.copy2(out_c, raw_keep)
+                    except Exception:
+                        pass
+                    shutil.copy2(matched, out_c)
+                    log_cb(f"已用對齊 B 清晰／銳利／亮度的 C 覆寫成片（備份 {raw_keep.name}）")
+            else:
+                log_cb("FT_MATCH_LOOK_TO_B=0：跳過對齊 B 清晰／銳利／亮度")
+        except Exception as e:
+            log_cb(f"對齊 B 清晰／銳利／亮度失敗（沿用原 C）：{e}")
+
+    # 驗證線：把 B 畫面「指定區」像素移植到 C（預設只貼下方字幕，不貼左標題）
+    # 量產線：不走 B 移植；改由全新字幕／UI 拖拉框決定字卡位置
+    # C＝對嘴原片；C+＝黑底＋移植字幕（保留兩份，不覆寫 C）
+    c_plus = None
+    if transplant_b_overlays and b_ref_norm and b_ref_norm.exists():
+        if mode_key != "trial":
+            log_cb("提醒：正式量產不建議移植 B 字卡（應使用全新字幕／拖拉框）；本次仍依勾選執行。")
+        try:
+            from overlay_transplant import transplant_b_overlays_onto_c
+
+            ovr = jdir / "C_1080p25_b_overlays.mp4"
+            # 驗證預設 bottom；可用環境變數 FT_TRANSPLANT_REGIONS=bottom|left|bottom,left 覆寫
+            regions = os.environ.get("FT_TRANSPLANT_REGIONS", "bottom")
+            black_plate = os.environ.get("FT_TRANSPLANT_BLACK_PLATE", "0").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            )
+            match_bright = os.environ.get("FT_TRANSPLANT_MATCH_BRIGHTNESS", "0").strip().lower() in (
+                "1",
+                "true",
+                "yes",
+                "on",
+            )
+            c_plus = transplant_b_overlays_onto_c(
+                out_c,
+                b_ref_norm,
+                ovr,
+                regions=regions,
+                match_brightness=match_bright,
+                black_plate=black_plate,
+                log_cb=log_cb,
+            )
+            log_cb(
+                f"已產出 C（無移植）與 C+（{'黑底＋' if black_plate else '透明'}移植 B 字幕）："
+                f"{out_c.name} / {c_plus.name}"
+            )
+        except Exception as e:
+            log_cb(f"B 字幕移植失敗（成片仍保留無移植版）：{e}")
+
+    deliver_c = c_plus if c_plus is not None else out_c
+
+    metrics: dict[str, Any] = {}
+    try:
+        metrics = evaluate_output_and_write_report(
+            c_mp4=deliver_c,
+            b_wav=b_wav,
+            report_txt=report_txt,
+            metrics_json=metrics_json,
+            teacher_name=teacher["name"],
+            used_pingpong=ext_info["used_pingpong"],
+            b_ref_mp4=b_ref_norm,
+            report_md=report_md,
+        )
+        log_cb(
+            f"品管評分 {metrics.get('qc_score')}/{metrics.get('qc_score_max')} "
+            f"（等級 {metrics.get('qc_grade')}）｜判定：{metrics.get('verdict')}"
+        )
+    except Exception as e:
+        log_cb(f"品管計分略過（不阻擋成片／並排）：{e}")
+        metrics = {"qc_score": None, "verdict": f"qc_skip:{e}"}
 
     side_b = None
     side_a = None
     if b_ref_norm and b_ref_norm.exists():
         side_b = _make_side_by_side(
-            out_c, b_ref_norm, jdir / "C_vs_B_side.mp4", log_cb,
-            "合成左右並排 C_vs_B（左=成片C，右=對照B畫面）...",
+            deliver_c, b_ref_norm, jdir / "C_plus_vs_B_side.mp4", log_cb,
+            "合成左右並排 C+↔B（左=C+黑底字幕，右=對照B）...",
         )
-    # 試產時再做 C vs 載體 A，方便看嘴型貼得準不準
+        # 相容舊檔名
+        try:
+            legacy = jdir / "C_vs_B_side.mp4"
+            if side_b and side_b.exists() and not legacy.exists():
+                shutil.copy2(side_b, legacy)
+        except Exception:
+            pass
+    # 試產時再做 C vs 載體 A，方便看嘴型貼得準不準（用未移植 C）
     if mode_key == "trial" and carrier_ext.exists():
         side_a = _make_side_by_side(
             out_c, carrier_ext, jdir / "C_vs_A_side.mp4", log_cb,
-            "合成左右並排 C_vs_A（左=成片C，右=載體A）...",
+            "合成左右並排 C↔A（左=對嘴C，右=載體A）...",
         )
 
-    log_cb("步驟 5/5：歸檔到輸出倉庫（C 與對照片）...")
+    # 片頭／開場白／結尾語／片尾（品管與對照已完成後再接，避免拉長影響對嘴評分）
+    has_bookend = any(
+        p and Path(p).exists()
+        for p in (bookend_intro, bookend_opening, bookend_closing, bookend_outro)
+    )
+    if has_bookend:
+        try:
+            from bookend_util import apply_bookends_to_c
+
+            be = jdir / "C_1080p25_bookended.mp4"
+            out_c = apply_bookends_to_c(
+                out_c,
+                be,
+                intro=bookend_intro,
+                opening=bookend_opening,
+                closing=bookend_closing,
+                outro=bookend_outro,
+                xfade_sec=bookend_xfade_sec,
+                log_cb=log_cb,
+            )
+        except Exception as e:
+            log_cb(f"前後綴拼接失敗（成片仍保留本體）：{e}")
+
+    log_cb("步驟 5/5：歸檔到輸出倉庫（C／C+／對照片）...")
+    archive_files: dict[str, Any] = {
+        "C": out_c,
+        "C_plus": c_plus,
+        "C_vs_B": side_b,
+        "C_plus_vs_B": side_b,
+        "C_vs_A": side_a,
+        "report_txt": report_txt,
+        "report_md": report_md,
+        "metrics": metrics_json,
+    }
+    if transcript_path and Path(transcript_path).exists():
+        archive_files["B_transcript"] = Path(transcript_path)
+        cues_p = jdir / "B_transcript_cues.json"
+        if cues_p.exists():
+            archive_files["B_transcript_cues"] = cues_p
     archived = archive_outputs(
         mode=mode_key,
         teacher_name=teacher["name"],
         job_id=job_id,
-        files={
-            "C": out_c,
-            "C_vs_B": side_b,
-            "C_vs_A": side_a,
-            "report_txt": report_txt,
-            "report_md": report_md,
-            "metrics": metrics_json,
-        },
+        files=archive_files,
         meta={
             "library_version": ver.get("id"),
             "carrier_source": src_key,
@@ -682,6 +1126,9 @@ def run_lipsync_job(
             "qc_score": metrics.get("qc_score"),
             "qc_grade": metrics.get("qc_grade"),
             "verdict": metrics.get("verdict"),
+            "transcript": transcript_meta,
+            "no_book": no_book,
+            "book_image": str(book_image_path) if book_image_path else "",
         },
     )
     log_cb(f"已歸檔：{archived.get('folder')}")
@@ -694,6 +1141,7 @@ def run_lipsync_job(
         "carrier_mode": src_key if src_key != "auto" else ("upload" if carrier_mp4 else ("catalog" if carrier_page_url else "library")),
         "carrier_label": carrier_label,
         "output_video": str(out_c),
+        "output_video_plus": str(c_plus) if c_plus else None,
         "side_video": str(side_b) if side_b else None,
         "side_video_a": str(side_a) if side_a else None,
         "report_txt": str(report_txt),
@@ -701,6 +1149,7 @@ def run_lipsync_job(
         "metrics": metrics,
         "report_text": report_txt.read_text(encoding="utf-8"),
         "delivery": archived,
+        "transcript": transcript_meta,
     }
 
 

@@ -95,7 +95,8 @@ def migrate_legacy_to_version_if_needed(teacher_dir: Path, profile: dict[str, An
     a_train = Path(profile.get("a_train_path") or "")
     a_carrier = Path(profile.get("a_carrier_path") or "")
     ckpt = Path(profile.get("local_ckpt_path") or "")
-    if not (a_train.exists() and a_carrier.exists()):
+    # Path("") 在 Windows 會變成「.」且 exists()=True，不可當成有效訓練片去 copy2
+    if not (a_train.is_file() and a_carrier.is_file()):
         return profile
     vid, vdir = create_version_dir(teacher_dir, tag="legacy")
     for src, name in ((a_train, "A_train.mp4"), (a_carrier, "A_carrier.mp4")):

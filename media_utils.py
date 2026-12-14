@@ -162,6 +162,14 @@ def download_video_1080p(page_url: str, out_mp4: Path) -> dict[str, Any]:
         if not out_mp4.exists():
             raise FileNotFoundError(f"下載後找不到輸出檔：{out_mp4}")
         info = ffprobe_info(out_mp4)
+        # 死規矩：下載結果必須真是 ≥1080；禁止默默收下 360/720 再靠後段放大
+        h = int(info.get("height") or 0)
+        w = int(info.get("width") or 0)
+        if h < TARGET_HEIGHT or w < TARGET_WIDTH:
+            raise ValueError(
+                f"下載結果為 {w}x{h}，低於目標 {TARGET_WIDTH}x{TARGET_HEIGHT}。"
+                f"拒絕使用低清片（不可再 scale 冒充 1080p）。來源：{video_url}"
+            )
         return {"video_url": video_url, "path": str(out_mp4), **info}
 
     return retry_call(_once, retries=5, base_sleep=3.0, label=f"下載影片 {page_url}")
@@ -201,12 +209,20 @@ def normalize_video_1080p25(
         "18",
         "-pix_fmt",
         "yuv420p",
+        "-colorspace",
+        "bt709",
+        "-color_primaries",
+        "bt709",
+        "-color_trc",
+        "bt709",
+        "-color_range",
+        "tv",
     ]
     if keep_audio:
         cmd += ["-c:a", "aac", "-ar", str(TARGET_AUDIO_SR), "-ac", "1", "-b:a", "192k"]
     else:
         cmd += ["-an"]
-    cmd.append(str(dst_mp4))
+    cmd += ["-movflags", "+faststart", str(dst_mp4)]
     run_cmd(cmd, timeout=1800)
     return ffprobe_info(dst_mp4)
 

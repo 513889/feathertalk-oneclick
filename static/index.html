@@ -95,74 +95,283 @@
 </head>
 <body>
 <div class="wrap">
-  <h1>FeatherTalk 一鍵量產管線</h1>
+  <h1>FeatherTalk 一鍵管線</h1>
   <div class="sub">
-    先用「訓練片 A」練出這位老師的<strong>參數庫</strong>（可留多套，不互相覆蓋）。
-    成片分兩種：<strong>試產驗證 C</strong>（量產前用集數／參數庫載體再驗一次）與<strong>正式量產 C</strong>（自備正面半身載體＋外部音訊 B）。
+    左邊<strong>生成成片 C</strong>有兩條完全不同的路線：<strong>試產驗證</strong>／<strong>正式量產</strong>；右邊是<strong>訓練參數庫</strong>。
   </div>
   <div class="rules-bar" id="rulesBar"></div>
   <div class="note" id="helpNote">
-    <div><strong>GitHub 同步什麼？</strong>只同步程式／網頁規則。參數庫請用下方「匯出／匯入」打包，建議上傳到 <strong>Google Drive</strong> 給同事下載（不要整包推進 GitHub）。</div>
-    <div style="margin-top:6px;"><strong>資料放哪：</strong>參數庫在安裝目錄的 <code>teachers/</code>。5060 請放 <strong>D:</strong>（空間大）；<strong>不要放 C:</strong>。</div>
-    <div style="margin-top:6px;"><strong>自動從目錄取片訓練：</strong>右側只要填對「老師名稱」（「正明」或「正明老師」皆可），不必貼網址、也不必上傳 A。</div>
+    <div><strong>兩條路線差在哪（必讀）：</strong></div>
+    <div style="margin-top:6px;"><strong>試產驗證</strong>＝量產前確認嘴型。A＝去字後的高仿載體（參數庫乾淨母片／現抹）；B＝從集數取樣的講者實說段；可把 B 的<strong>下方字幕</strong>貼到 C（不貼左標題，除非另開）。會出 C↔B／C↔A 對照。</div>
+    <div style="margin-top:6px;"><strong>正式量產</strong>＝對外成片。A＝自己上傳的乾淨載體；B＝全新上傳音訊（Fish Audio 等，不是集內抽段）；字幕／左右標題是<strong>全新字卡</strong>，用下方拖拉框決定位置——<strong>不會</strong>從舊集 B 畫面移植字。</div>
+    <div style="margin-top:8px;"><strong>資料：</strong>參數庫在 <code>teachers/</code>（5060 請放 D:）。匯出 ZIP 給同事用 Google Drive，不要推進 GitHub。</div>
+  </div>
+  <div class="note" id="modeDiffBanner" style="border-color:#1d4ed8; background:#0b1a33;">
+    <div id="modeDiffTitle" style="font-weight:700; margin-bottom:6px;">目前：試產驗證</div>
+    <div id="modeDiffBody" style="font-size:13px; line-height:1.55;"></div>
   </div>
 
   <div class="grid">
     <div class="card">
       <div class="card-body">
-      <h2>1. 生成成片 C（試產／量產）</h2>
+      <h2>1. 生成成片 C</h2>
 
-      <span class="section-label">模式</span>
+      <span class="section-label">這次要做什麼</span>
       <div class="seg equal" id="modeSeg">
-        <label class="opt"><input type="radio" name="inferMode" value="trial" onchange="onInferModeChange()" /> 試產驗證 C</label>
-        <label class="opt"><input type="radio" name="inferMode" value="prod" checked onchange="onInferModeChange()" /> 正式量產 C</label>
+        <label class="opt"><input type="radio" name="inferMode" value="trial" checked onchange="onInferModeChange()" /> 試產驗證</label>
+        <label class="opt"><input type="radio" name="inferMode" value="prod" onchange="onInferModeChange()" /> 正式量產</label>
       </div>
-      <div class="hint" id="modeHint">正式量產：請自備正面半身載體＋外部音訊 B。</div>
+      <div class="hint" id="modeHint">試產：去字高仿 A＋集內 B；可移植下方字幕；出對照片。</div>
 
       <div class="row2">
         <div class="field">
           <label>老師</label>
           <select id="teacherSelect"></select>
           <div id="teacherInfo" class="hint"></div>
+          <button type="button" class="btn-secondary" style="margin-top:8px;width:100%;" onclick="bakeCleanCarrier()">烘焙乾淨母片（去標題／字幕入庫）</button>
         </div>
         <div class="field">
-          <label>這次要用的參數庫</label>
+          <label>參數庫版本</label>
           <select id="versionSelect"></select>
-          <div class="hint">選到哪套，推論就用哪套。</div>
+          <div class="hint">嘴型權重用哪一套。</div>
         </div>
       </div>
 
-      <span class="section-label">載體 A</span>
-      <div class="seg">
-        <label class="opt"><input type="radio" name="carrierSrc" value="upload" checked onchange="onCarrierSrcChange()" /> 自己提供</label>
-        <label class="opt"><input type="radio" name="carrierSrc" value="library" onchange="onCarrierSrcChange()" /> 參數庫驗證載體</label>
+      <span class="section-label">載體 A 從哪來</span>
+      <div class="seg" id="carrierSeg">
+        <label class="opt"><input type="radio" name="carrierSrc" value="library" checked onchange="onCarrierSrcChange()" /> 參數庫乾淨母片</label>
+        <label class="opt"><input type="radio" name="carrierSrc" value="library_raw" onchange="onCarrierSrcChange()" /> 參數庫原片現抹</label>
+        <label class="opt"><input type="radio" name="carrierSrc" value="upload" onchange="onCarrierSrcChange()" /> 自己上傳 A</label>
         <label class="opt"><input type="radio" name="carrierSrc" value="catalog" onchange="onCarrierSrcChange()" /> 目錄集數</label>
       </div>
+      <div class="hint" id="carrierSrcHint">用已去標題／字幕的母片，直接對嘴（不再重抹）。</div>
 
-      <div id="carrierUploadBlock">
-        <label>自己提供的載體片</label>
-        <div class="dropzone" id="dzCarrier" data-input="carrierVideo" data-accept="video/" data-placeholder="點擊或拖放正面半身影片">點擊或拖放正面半身影片</div>
-        <input type="file" id="carrierVideo" accept="video/*" />
+      <div id="carrierUploadBlock" style="display:none;">
+        <span class="section-label" style="margin-top:4px;">上傳方式</span>
+        <div class="seg">
+          <label class="opt"><input type="radio" name="uploadKind" value="ready" checked onchange="onUploadKindChange()" /> 現成半身片</label>
+          <label class="opt"><input type="radio" name="uploadKind" value="greenscreen" onchange="onUploadKindChange()" /> 綠幕＋背景圖</label>
+        </div>
+        <div id="readyCarrierBlock">
+          <label>正面半身載體影片</label>
+          <div class="dropzone" id="dzCarrier" data-input="carrierVideo" data-accept="video/" data-placeholder="點擊或拖放影片">點擊或拖放影片</div>
+          <input type="file" id="carrierVideo" accept="video/*" />
+        </div>
+        <div id="greenscreenBlock" style="display:none;">
+          <div class="row2">
+            <div class="field">
+              <label>綠幕半身 A</label>
+              <div class="dropzone compact" id="dzGreen" data-input="greenscreenVideo" data-accept="video/" data-placeholder="拖放綠幕影片">拖放綠幕影片</div>
+              <input type="file" id="greenscreenVideo" accept="video/*" />
+            </div>
+            <div class="field">
+              <label>背景圖</label>
+              <div class="dropzone compact" id="dzBg" data-input="backgroundImage" data-accept="image/" data-placeholder="拖放背景圖">拖放背景圖</div>
+              <input type="file" id="backgroundImage" accept="image/*" />
+            </div>
+          </div>
+          <div class="hint">綠幕合成後是乾淨載體；本集標題／字幕在對嘴後再加。</div>
+        </div>
       </div>
       <div id="carrierCatalogBlock" style="display:none;">
         <label>集數網址（可留空＝自動抓較新一集）</label>
         <input type="text" id="carrierUrl" placeholder="留空自動選；或貼 Enlighten 集數網址" />
       </div>
-      <div id="carrierLibraryHint" class="hint" style="display:none;">用建庫時存下的驗證載體 A_carrier。正常 READY 一定有；被刪了才會缺。</div>
+      <div id="carrierLibraryHint" class="hint" style="display:none;"></div>
 
-      <div class="row2">
+      <div id="catalogCleanBlock">
+        <span class="section-label">去字／換書（依載體來源自動決定）</span>
+        <div class="hint" id="cleanForceHint" style="margin-top:6px;"></div>
+        <input type="hidden" id="cleanOverlays" value="0" />
+        <div class="row2" style="margin-top:8px;">
+          <div class="field">
+            <label>本集書封面圖（選填）</label>
+            <div class="dropzone compact" id="dzBook" data-input="bookImage" data-accept="image/" data-placeholder="拖放書名／封面圖">拖放書名／封面圖</div>
+            <input type="file" id="bookImage" accept="image/*" />
+          </div>
+          <div class="field">
+            <div class="checkrow" style="margin-top:28px;">
+              <input type="checkbox" id="noBook" onchange="onNoBookChange()" />
+              <div>
+                <div>不要書</div>
+                <div class="hint">書的位置改填成桌面木紋。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="trialBBlock">
+        <span class="section-label">驗證用 B（從集數取樣）</span>
+        <div class="hint">驗證才從舊集抽講者實說段當 B；用來對嘴＋下方字幕對照。不是量產音源。</div>
+        <div class="row2">
+          <div class="field">
+            <label>音訊／含聲影片 B（必填）</label>
+            <div class="dropzone compact" id="dzBAudio" data-input="bAudio" data-accept="audio/,video/" data-placeholder="拖放集內抽樣的 B">拖放集內抽樣的 B</div>
+            <input type="file" id="bAudio" accept="audio/*,video/*" />
+          </div>
+          <div class="field">
+            <label>B 畫面（驗證對照／移植下方字幕用）</label>
+            <div class="dropzone compact" id="dzBRef" data-input="bRefVideo" data-accept="video/" data-placeholder="拖放同段 B 畫面">拖放同段 B 畫面</div>
+            <input type="file" id="bRefVideo" accept="video/*" />
+            <div class="hint">有則出 C↔B；並可只貼下方字幕到 C。</div>
+          </div>
+        </div>
+        <div class="checkrow" style="margin-top:10px;">
+          <input type="checkbox" id="transplantBOverlays" checked />
+          <div>
+            <div>移植 B 的<strong>下方字幕</strong>到 C（驗證專用）</div>
+            <div class="hint">預設<strong>不</strong>貼左邊黃字卡。需要左標題時請先說清楚再開。</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="prodBBlock" style="display:none;">
+        <span class="section-label">量產用 B（全新上傳，不是集內抽段）</span>
+        <div class="hint">正式量產請上傳 Fish Audio／新錄音等外部音訊；不要用舊集切片冒充量產 B。</div>
+        <div class="row2">
+          <div class="field">
+            <label>全新音訊 B（必填）</label>
+            <div class="dropzone compact" id="dzBAudioProd" data-input="bAudio" data-accept="audio/,video/" data-placeholder="拖放全新音訊／含聲影片">拖放全新音訊／含聲影片</div>
+          </div>
+          <div class="field">
+            <label>對照畫面（選填）</label>
+            <div class="dropzone compact" id="dzBRefProd" data-input="bRefVideo" data-accept="video/" data-placeholder="選填：若要 C↔B 對照">選填：若要 C↔B 對照</div>
+            <div class="hint">可當 C↔B 對照，或勾下方選項從 B 畫面透明移植字幕。</div>
+          </div>
+        </div>
+        <div class="checkrow" style="margin-top:10px;">
+          <input type="checkbox" id="transplantBOverlaysProd" onchange="document.getElementById('transplantBOverlays').checked = this.checked" />
+          <div>
+            <div>若對照畫面為原片 B，透明移植 B 下方字幕到 C</div>
+            <div class="hint">不鋪黑底，只移植 B 原版字幕像素（取代 ASR 逐字稿）。</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="titlesBlock">
+        <span class="section-label" id="titlesSectionLabel">本集字卡（量產：全新字卡；驗證：通常改由 B 下方字幕移植）</span>
+        <div class="hint" id="titlesHint">量產時在這裡填全新標題／字幕，並用拖拉框決定位置。</div>
+        <div class="row2">
+          <div class="field">
+            <label>左主標題（直書）</label>
+            <input type="text" id="titleLeftMain" placeholder="例如：三乘菩提之法華經講義（四）" />
+            <div class="dropzone compact" id="dzTitleMain" data-input="titleLeftMainImage" data-accept="image/" data-placeholder="或拖放主標題圖">或拖放主標題圖</div>
+            <input type="file" id="titleLeftMainImage" accept="image/*" />
+          </div>
+          <div class="field">
+            <label>左副標題（直書）</label>
+            <input type="text" id="titleLeftSub" placeholder="例如：第三個七寶塔從地湧出的因緣" />
+            <div class="dropzone compact" id="dzTitleSub" data-input="titleLeftSubImage" data-accept="image/" data-placeholder="或拖放副標題圖">或拖放副標題圖</div>
+            <input type="file" id="titleLeftSubImage" accept="image/*" />
+          </div>
+        </div>
+        <div class="row2" style="margin-top:8px;">
+          <div class="field">
+            <label>右定時標題</label>
+            <input type="text" id="titleRight" placeholder="右側會定時出現的標題" />
+            <div class="dropzone compact" id="dzTitleRight" data-input="titleRightImage" data-accept="image/" data-placeholder="或拖放右標題圖">或拖放右標題圖</div>
+            <input type="file" id="titleRightImage" accept="image/*" />
+          </div>
+          <div class="field">
+            <label>右標時段與節奏</label>
+            <div class="row2">
+              <div class="field">
+                <input type="number" id="titleRightStart" value="0" min="0" step="0.1" placeholder="開始秒" />
+                <div class="hint">從第幾秒開始可出現</div>
+              </div>
+              <div class="field">
+                <input type="number" id="titleRightEnd" value="" min="0" step="0.1" placeholder="結束秒（可空）" />
+                <div class="hint">到第幾秒為止（空＝片尾）</div>
+              </div>
+            </div>
+            <div class="row2" style="margin-top:6px;">
+              <div class="field">
+                <input type="number" id="titleRightInterval" value="0" min="0" step="0.5" placeholder="每隔幾秒" />
+                <div class="hint">每隔幾秒出現一次（0＝時段內一直顯示）</div>
+              </div>
+              <div class="field">
+                <input type="number" id="titleRightShow" value="3" min="0.2" step="0.5" placeholder="每次顯示秒" />
+                <div class="hint">每次顯示幾秒</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="prodRoiBlock" style="display:none;">
+        <span class="section-label">量產字卡位置（拖拉框）</span>
+        <div class="hint">只在正式量產出現。框出下方字幕、左主／副標、右標題要出現的區域（相對 1080p 畫面百分比）。</div>
+        <div class="seg" style="margin:8px 0;">
+          <label class="opt"><input type="radio" name="roiTarget" value="subtitle" checked onchange="setRoiTarget('subtitle')" /> 下方字幕</label>
+          <label class="opt"><input type="radio" name="roiTarget" value="left_main" onchange="setRoiTarget('left_main')" /> 左主標題</label>
+          <label class="opt"><input type="radio" name="roiTarget" value="left_sub" onchange="setRoiTarget('left_sub')" /> 左副標題</label>
+          <label class="opt"><input type="radio" name="roiTarget" value="right" onchange="setRoiTarget('right')" /> 右標題</label>
+        </div>
+        <div style="position:relative; width:100%; max-width:640px; background:#020617; border:1px solid var(--line); border-radius:10px; overflow:hidden;">
+          <canvas id="roiCanvas" width="640" height="360" style="width:100%; display:block; cursor:crosshair;"></canvas>
+        </div>
+        <div class="hint" id="roiHint" style="margin-top:6px;">在畫布上拖曳以設定目前選取區。可先上傳乾淨 A 當參考底圖。</div>
+        <input type="hidden" id="overlayRegionsJson" value="" />
+        <button type="button" class="btn-secondary" style="margin-top:8px;" onclick="resetRoiBoxes()">重設全部框</button>
+      </div>
+
+      <span class="section-label" id="transcriptSectionLabel">逐字稿／字幕檔（選填）</span>
+      <div class="dropzone compact" id="dzTranscript" data-input="transcriptFile" data-accept=".srt,.vtt,.txt,text/" data-placeholder="拖放 .srt／.vtt／.txt">拖放 .srt／.vtt／.txt</div>
+      <input type="file" id="transcriptFile" accept=".srt,.vtt,.txt,text/plain" />
+      <div class="row3" style="margin-top:8px;">
+        <div class="checkrow">
+          <input type="checkbox" id="trBurn" />
+          <div>
+            <div>做成片字幕</div>
+            <div class="hint" id="trBurnHint">量產：印全新字幕。驗證：通常改勾上方「移植 B 下方字幕」。</div>
+          </div>
+        </div>
+        <div class="checkrow">
+          <input type="checkbox" id="trTiming" />
+          <div>
+            <div>留給對嘴對時</div>
+            <div class="hint">有時間軸會存成對照表（進階）</div>
+          </div>
+        </div>
+        <div class="checkrow">
+          <input type="checkbox" id="trArchive" checked />
+          <div>
+            <div>只一併存檔</div>
+            <div class="hint">跟成片放同一資料夾</div>
+          </div>
+        </div>
+      </div>
+
+      <span class="section-label">前後綴（選填；上傳幾個就依序接上）</span>
+      <div class="hint">片頭→開場白→本體 C→結尾語→片尾；段間交叉淡化，避免硬切。</div>
+      <div class="row2" style="margin-top:8px;">
         <div class="field">
-          <label>音訊 B（必填）</label>
-          <div class="dropzone compact" id="dzBAudio" data-input="bAudio" data-accept="audio/,video/" data-placeholder="拖放音訊／含聲音影片">拖放音訊／含聲音影片</div>
-          <input type="file" id="bAudio" accept="audio/*,video/*" />
-          <div class="hint">模型只讀聲音。</div>
+          <label>片頭</label>
+          <div class="dropzone compact" id="dzBeIntro" data-input="bookendIntro" data-accept="video/" data-placeholder="拖放片頭">拖放片頭</div>
+          <input type="file" id="bookendIntro" accept="video/*" />
         </div>
         <div class="field">
-          <label>B 畫面（選填，做 C/B 對照）</label>
-          <div class="dropzone compact" id="dzBRef" data-input="bRefVideo" data-accept="video/" data-placeholder="拖放對照影片">拖放對照影片</div>
-          <input type="file" id="bRefVideo" accept="video/*" />
-          <div class="hint">有則出 C_vs_B；試產另出 C_vs_A。</div>
+          <label>開場白</label>
+          <div class="dropzone compact" id="dzBeOpening" data-input="bookendOpening" data-accept="video/" data-placeholder="拖放開場白">拖放開場白</div>
+          <input type="file" id="bookendOpening" accept="video/*" />
         </div>
+      </div>
+      <div class="row2" style="margin-top:8px;">
+        <div class="field">
+          <label>結尾語</label>
+          <div class="dropzone compact" id="dzBeClosing" data-input="bookendClosing" data-accept="video/" data-placeholder="拖放結尾語">拖放結尾語</div>
+          <input type="file" id="bookendClosing" accept="video/*" />
+        </div>
+        <div class="field">
+          <label>片尾</label>
+          <div class="dropzone compact" id="dzBeOutro" data-input="bookendOutro" data-accept="video/" data-placeholder="拖放片尾">拖放片尾</div>
+          <input type="file" id="bookendOutro" accept="video/*" />
+        </div>
+      </div>
+      <div class="field" style="margin-top:8px; max-width:220px;">
+        <label>段間淡化秒數</label>
+        <input type="number" id="bookendXfade" value="0.8" min="0.1" max="3" step="0.1" />
       </div>
 
       <span class="section-label">輸出倉庫</span>
@@ -302,7 +511,10 @@ async function init() {
   ].map(s => `<span class="pill">${s}</span>`).join('');
   setupDropzones();
   onInferModeChange();
+  onInferModeChange();
   onCarrierSrcChange();
+  onUploadKindChange();
+  onNoBookChange();
   if (r.teachers_dir) {
     const warn = r.data_on_system_drive
       ? '注意：目前參數庫在 C:，空間容易不夠；5060 請改放到 D:。'
@@ -320,27 +532,254 @@ function selectedRadio(name) {
   return el ? el.value : '';
 }
 
+const DEFAULT_ROIS = {
+  subtitle:  { x: 0.12, y: 0.84, w: 0.76, h: 0.12 },
+  left_main: { x: 0.06, y: 0.08, w: 0.08, h: 0.78 },
+  left_sub:  { x: 0.02, y: 0.10, w: 0.06, h: 0.70 },
+  right:     { x: 0.72, y: 0.08, w: 0.24, h: 0.20 },
+};
+let roiBoxes = JSON.parse(JSON.stringify(DEFAULT_ROIS));
+let roiTarget = 'subtitle';
+let roiDrag = null;
+
+function syncOverlayRegionsJson() {
+  const el = document.getElementById('overlayRegionsJson');
+  if (el) el.value = JSON.stringify(roiBoxes);
+}
+
+function setRoiTarget(name) {
+  roiTarget = name;
+  drawRoiCanvas();
+}
+
+function resetRoiBoxes() {
+  roiBoxes = JSON.parse(JSON.stringify(DEFAULT_ROIS));
+  syncOverlayRegionsJson();
+  drawRoiCanvas();
+}
+
+function drawRoiCanvas() {
+  const canvas = document.getElementById('roiCanvas');
+  if (!canvas) return;
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  ctx.fillStyle = '#0b1220';
+  ctx.fillRect(0, 0, W, H);
+  // 簡單 16:9 參考格
+  ctx.strokeStyle = '#1e293b';
+  ctx.lineWidth = 1;
+  for (let i = 1; i < 4; i++) {
+    ctx.beginPath(); ctx.moveTo((W * i) / 4, 0); ctx.lineTo((W * i) / 4, H); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, (H * i) / 4); ctx.lineTo(W, (H * i) / 4); ctx.stroke();
+  }
+  const colors = { subtitle: '#38bdf8', left_main: '#fbbf24', left_sub: '#a3e635', right: '#f472b6' };
+  const labels = { subtitle: '下方字幕', left_main: '左主標', left_sub: '左副標', right: '右標題' };
+  Object.keys(roiBoxes).forEach(k => {
+    const b = roiBoxes[k];
+    const x = b.x * W, y = b.y * H, w = b.w * W, h = b.h * H;
+    ctx.strokeStyle = colors[k] || '#94a3b8';
+    ctx.lineWidth = k === roiTarget ? 3 : 1.5;
+    ctx.strokeRect(x, y, w, h);
+    ctx.fillStyle = (colors[k] || '#94a3b8') + '33';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.font = '12px Microsoft JhengHei, sans-serif';
+    ctx.fillText(labels[k] || k, x + 4, y + 14);
+    if (k === 'left_main' || k === 'left_sub') {
+      const rawTxt = (document.getElementById(k === 'left_main' ? 'titleLeftMain' : 'titleLeftSub')?.value || '').trim().replace(/\s+/g, '');
+      if (rawTxt) {
+        const runs = [];
+        let pos = 0;
+        for (const m of rawTxt.matchAll(/[(\uff08]([^)\uff09]{1,4})[)\uff09]/g)) {
+          if (m.index > pos) for (const c of rawTxt.slice(pos, m.index)) runs.push({ t: 'c', v: c });
+          runs.push({ t: 'p', v: `(${m[1]})` });
+          pos = m.index + m[0].length;
+        }
+        if (pos < rawTxt.length) for (const c of rawTxt.slice(pos)) runs.push({ t: 'c', v: c });
+        const fpx = Math.max(10, Math.round(H * (k === 'left_main' ? 0.036 : 0.028)));
+        const step = fpx * 1.08;
+        const cx = x + w / 2;
+        ctx.fillStyle = k === 'left_main' ? '#fbbf24' : '#f5f5f5';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        runs.forEach((r, idx) => {
+          const cy = y + 22 + idx * step;
+          if (cy + fpx * 0.5 > y + h) return;
+          ctx.font = `bold ${r.t === 'p' ? Math.round(fpx * 0.68) : fpx}px "Microsoft JhengHei", sans-serif`;
+          ctx.fillText(r.v, cx, cy);
+        });
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+      }
+    }
+  });
+  const hint = document.getElementById('roiHint');
+  if (hint) {
+    const b = roiBoxes[roiTarget];
+    hint.textContent = `目前編輯「${labels[roiTarget]}」：x=${(b.x*100).toFixed(1)}% y=${(b.y*100).toFixed(1)}% w=${(b.w*100).toFixed(1)}% h=${(b.h*100).toFixed(1)}%（相對 1080p）`;
+  }
+  syncOverlayRegionsJson();
+}
+
+function initRoiCanvas() {
+  const canvas = document.getElementById('roiCanvas');
+  if (!canvas || canvas.dataset.ready) return;
+  canvas.dataset.ready = '1';
+  const pos = (e) => {
+    const r = canvas.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)),
+      y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height)),
+    };
+  };
+  canvas.addEventListener('mousedown', e => {
+    const p = pos(e);
+    roiDrag = { x0: p.x, y0: p.y };
+  });
+  canvas.addEventListener('mousemove', e => {
+    if (!roiDrag) return;
+    const p = pos(e);
+    const x = Math.min(roiDrag.x0, p.x);
+    const y = Math.min(roiDrag.y0, p.y);
+    const w = Math.abs(p.x - roiDrag.x0);
+    const h = Math.abs(p.y - roiDrag.y0);
+    if (w > 0.01 && h > 0.01) {
+      roiBoxes[roiTarget] = { x, y, w, h };
+      drawRoiCanvas();
+    }
+  });
+  const end = () => { roiDrag = null; };
+  canvas.addEventListener('mouseup', end);
+  canvas.addEventListener('mouseleave', end);
+  drawRoiCanvas();
+}
+
 function onInferModeChange() {
   const mode = selectedRadio('inferMode');
   const hint = document.getElementById('modeHint');
+  const bannerTitle = document.getElementById('modeDiffTitle');
+  const bannerBody = document.getElementById('modeDiffBody');
+  const trialB = document.getElementById('trialBBlock');
+  const prodB = document.getElementById('prodBBlock');
+  const prodRoi = document.getElementById('prodRoiBlock');
+  const titlesHint = document.getElementById('titlesHint');
+  const transplant = document.getElementById('transplantBOverlays');
+
   if (mode === 'trial') {
-    hint.textContent = '試產驗證：量產前再驗對嘴。載體可用「目錄集數」或「參數庫驗證載體」；也會產出對照片歸檔。';
-    // 試產預設改成目錄集數較直覺
-    const cat = document.querySelector('input[name="carrierSrc"][value="catalog"]');
-    if (cat) cat.checked = true;
+    hint.textContent = '試產驗證：去字高仿 A＋集內 B；預設只移植下方字幕；出 C↔B／C↔A。';
+    bannerTitle.textContent = '目前：試產驗證（量產前確認）';
+    bannerBody.innerHTML =
+      '• <strong>A</strong>：抹字後的高仿載體（參數庫乾淨母片／現抹）<br>' +
+      '• <strong>B</strong>：從集數取樣的實說段（不是全新錄音）<br>' +
+      '• <strong>字幕</strong>：可把 B 的<strong>下方字幕</strong>貼到 C（不貼左標題）<br>' +
+      '• <strong>產出</strong>：C＋C↔B／C↔A 對照，方便人眼驗收';
+    if (trialB) trialB.style.display = 'block';
+    if (prodB) prodB.style.display = 'none';
+    if (prodRoi) prodRoi.style.display = 'none';
+    if (titlesHint) titlesHint.textContent = '可填本集左主／副標題（支援括弧如 (四) 左右橫排），並搭配「移植 B 下方字幕」一起使用；不需字卡可留空。';
+    if (transplant) transplant.checked = true;
+    const trProd = document.getElementById('transplantBOverlaysProd');
+    if (trProd) trProd.checked = true;
+    const lib = document.querySelector('input[name="carrierSrc"][value="library"]');
+    if (lib) lib.checked = true;
   } else {
-    hint.textContent = '正式量產：請自備正面半身載體＋外部音訊 B；成片進 prod 倉庫。';
+    hint.textContent = '正式量產：上傳乾淨 A＋全新 B；全新字幕／字卡＋拖拉框定位。';
+    bannerTitle.textContent = '目前：正式量產';
+    bannerBody.innerHTML =
+      '• <strong>A</strong>：自己上傳的乾淨載體（不要依賴集內去字流程）<br>' +
+      '• <strong>B</strong>：全新上傳音訊（Fish Audio／新錄音），或同集 B 畫面<br>' +
+      '• <strong>字幕／標題</strong>：全新字卡；若 B 畫面含原版字幕可勾選透明移植 B 下方字幕';
+    if (trialB) trialB.style.display = 'none';
+    if (prodB) prodB.style.display = 'block';
+    if (prodRoi) prodRoi.style.display = 'block';
+    if (titlesHint) titlesHint.textContent = '量產請填全新標題／字幕，並用拖拉框決定落點。';
+    if (transplant) transplant.checked = false;
+    const trProd = document.getElementById('transplantBOverlaysProd');
+    if (trProd) trProd.checked = false;
     const up = document.querySelector('input[name="carrierSrc"][value="upload"]');
     if (up) up.checked = true;
+    initRoiCanvas();
+    drawRoiCanvas();
   }
   onCarrierSrcChange();
+}
+
+function onUploadKindChange() {
+  const kind = selectedRadio('uploadKind') || 'ready';
+  document.getElementById('readyCarrierBlock').style.display = kind === 'ready' ? 'block' : 'none';
+  document.getElementById('greenscreenBlock').style.display = kind === 'greenscreen' ? 'block' : 'none';
+  syncCleanBookBlock();
+}
+
+function onNoBookChange() {
+  const no = document.getElementById('noBook').checked;
+  const dz = document.getElementById('dzBook');
+  const inp = document.getElementById('bookImage');
+  if (no) {
+    inp.value = '';
+    dz.classList.remove('has-file');
+    dz.textContent = dz.dataset.placeholder || '拖放書名／封面圖';
+    dz.style.opacity = '0.4';
+    dz.style.pointerEvents = 'none';
+  } else {
+    dz.style.opacity = '1';
+    dz.style.pointerEvents = '';
+  }
+}
+
+function syncCleanBookBlock() {
+  const src = selectedRadio('carrierSrc');
+  const kind = selectedRadio('uploadKind') || 'ready';
+  const cleanBlk = document.getElementById('catalogCleanBlock');
+  const hint = document.getElementById('cleanForceHint');
+  const srcHint = document.getElementById('carrierSrcHint');
+  const libHint = document.getElementById('carrierLibraryHint');
+
+  if (src === 'greenscreen' || (src === 'upload' && kind === 'greenscreen')) {
+    cleanBlk.style.display = 'none';
+    document.getElementById('cleanOverlays').value = '0';
+    srcHint.textContent = '綠幕合成後本身無字卡，直接對嘴。';
+    return;
+  }
+
+  cleanBlk.style.display = 'block';
+  if (src === 'library') {
+    document.getElementById('cleanOverlays').value = '0';
+    srcHint.textContent = '用已去標題／字幕的母片，直接對嘴（不再重抹）。';
+    hint.textContent = '乾淨母片：不去字。下方可選換書／不要書；本集標題在對嘴後再加。';
+    const t = teachers.find(x => x.id === document.getElementById('teacherSelect').value);
+    libHint.style.display = 'block';
+    libHint.textContent = t && t.has_clean_carrier
+      ? `此老師乾淨母片：已就緒（${t.carrier_clean_status || 'READY'}）。`
+      : '此老師尚未烘焙乾淨母片；送出後會臨時去字。建議先跑 bake_clean_carrier。';
+  } else if (src === 'library_raw') {
+    document.getElementById('cleanOverlays').value = '1';
+    srcHint.textContent = '用參數庫原片（有字）再跑去字，用來驗收去字好不好。';
+    hint.textContent = '原片現抹：強制去標題／字幕後再對嘴。';
+    libHint.style.display = 'block';
+    const t = teachers.find(x => x.id === document.getElementById('teacherSelect').value);
+    libHint.textContent = t && t.has_raw_carrier
+      ? '原片 RAW 已就緒。'
+      : '找不到 RAW 時會改用目前 a_carrier 再抹。';
+  } else if (src === 'catalog') {
+    document.getElementById('cleanOverlays').value = '1';
+    srcHint.textContent = '下載集數後自動去標題／字幕，再對嘴。';
+    hint.textContent = '目錄集數：強制去字，還原背景與袍。';
+    libHint.style.display = 'none';
+  } else {
+    document.getElementById('cleanOverlays').value = '0';
+    srcHint.textContent = '用你上傳的片當載體（預設不再去字；請上傳乾淨畫面）。';
+    hint.textContent = '自己上傳：預設不去字。若片子仍有舊字卡，請改選「原片現抹」或先自行清乾淨。';
+    libHint.style.display = 'none';
+  }
 }
 
 function onCarrierSrcChange() {
   const src = selectedRadio('carrierSrc');
   document.getElementById('carrierUploadBlock').style.display = src === 'upload' ? 'block' : 'none';
   document.getElementById('carrierCatalogBlock').style.display = src === 'catalog' ? 'block' : 'none';
-  document.getElementById('carrierLibraryHint').style.display = src === 'library' ? 'block' : 'none';
+  if (src === 'upload') onUploadKindChange();
+  else syncCleanBookBlock();
 }
 
 async function refreshDelivery() {
@@ -468,9 +907,14 @@ async function refreshTeachers() {
 function showTeacherInfo() {
   const id = document.getElementById('teacherSelect').value;
   const t = teachers.find(x => x.id === id);
-  document.getElementById('teacherInfo').textContent = t
-    ? `狀態：${t.status}｜預設參數庫：${t.active_version || '（尚未分套，只有一套）'}｜建立：${t.created_at || '-'}`
-    : '尚無老師參數庫';
+  if (!t) {
+    document.getElementById('teacherInfo').textContent = '尚無老師參數庫';
+    return;
+  }
+  const clean = t.has_clean_carrier ? '乾淨母片✓' : '乾淨母片尚無';
+  document.getElementById('teacherInfo').textContent =
+    `狀態：${t.status}｜${clean}｜預設庫：${t.active_version || '單套'}｜建立：${t.created_at || '-'}`;
+  syncCleanBookBlock();
 }
 
 async function refreshVersions() {
@@ -498,6 +942,23 @@ async function refreshVersions() {
   }
 }
 
+async function bakeCleanCarrier() {
+  const tid = document.getElementById('teacherSelect').value;
+  if (!tid) return alert('請先選老師');
+  const t = teachers.find(x => x.id === tid);
+  const force = t && t.has_clean_carrier
+    ? (confirm('已有乾淨母片。要強制重做嗎？') ? '1' : '')
+    : '0';
+  if (t && t.has_clean_carrier && force !== '1') return;
+  const fd = new FormData();
+  fd.append('force', force || '0');
+  const res = await fetch(`/api/teachers/${encodeURIComponent(tid)}/bake_clean_carrier`, {
+    method: 'POST', body: fd
+  }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  watchJob(res.job_id, '烘焙乾淨母片');
+}
+
 async function startCreateTeacher() {
   const name = document.getElementById('tName').value.trim();
   if (!name) return alert('請先填「老師名稱」（例如：正明 或 正明老師）。其他欄位可留空，系統會自動從目錄取片訓練。');
@@ -519,11 +980,25 @@ async function startInfer() {
   const tid = document.getElementById('teacherSelect').value;
   const bf = document.getElementById('bAudio').files[0];
   const mode = selectedRadio('inferMode') || 'prod';
-  const carrierSrc = selectedRadio('carrierSrc') || 'upload';
+  let carrierSrc = selectedRadio('carrierSrc') || 'upload';
+  const uploadKind = selectedRadio('uploadKind') || 'ready';
   if (!tid) return alert('請先選擇老師');
   if (!bf) return alert('請提供音訊 B（可拖放）');
-  if (carrierSrc === 'upload' && !document.getElementById('carrierVideo').files[0]) {
-    return alert(mode === 'prod' ? '正式量產請上傳自己的正面半身載體片。' : '你選了「自己提供載體」，請上傳影片；或改選目錄集數／參數庫載體。');
+  if (carrierSrc === 'upload') {
+    if (uploadKind === 'greenscreen') {
+      if (!document.getElementById('greenscreenVideo').files[0] || !document.getElementById('backgroundImage').files[0]) {
+        return alert('綠幕模式請同時提供：綠幕半身影片＋背景圖。');
+      }
+      carrierSrc = 'greenscreen';
+    } else if (!document.getElementById('carrierVideo').files[0]) {
+      return alert('你選了「自己上傳 A」，請上傳影片；或改選參數庫乾淨母片／原片現抹／目錄集數。');
+    }
+  }
+  if (carrierSrc === 'library') {
+    const t = teachers.find(x => x.id === tid);
+    if (t && !t.has_clean_carrier) {
+      if (!confirm('此老師還沒有乾淨母片，送出後會臨時去字（較慢）。仍要繼續？\n（也可改選「原片現抹」或先烘焙乾淨母片）')) return;
+    }
   }
   const fd = new FormData();
   fd.append('teacher_id', tid);
@@ -534,10 +1009,60 @@ async function startInfer() {
   if (vid) fd.append('library_version', vid);
   const carrier = document.getElementById('carrierVideo').files[0];
   if (carrier) fd.append('carrier_video', carrier);
+  const gs = document.getElementById('greenscreenVideo').files[0];
+  if (gs) fd.append('greenscreen_video', gs);
+  const bg = document.getElementById('backgroundImage').files[0];
+  if (bg) fd.append('background_image', bg);
   const curl = document.getElementById('carrierUrl').value.trim();
   if (curl) fd.append('carrier_page_url', curl);
   const ref = document.getElementById('bRefVideo').files[0];
   if (ref) fd.append('b_ref_video', ref);
+
+  fd.append('clean_overlays', document.getElementById('cleanOverlays').value === '1' ? '1' : '0');
+  fd.append('no_book', document.getElementById('noBook').checked ? '1' : '0');
+  const book = document.getElementById('bookImage').files[0];
+  if (book && !document.getElementById('noBook').checked) fd.append('book_image', book);
+
+  fd.append('title_left_main', document.getElementById('titleLeftMain').value.trim());
+  fd.append('title_left_sub', document.getElementById('titleLeftSub').value.trim());
+  fd.append('title_right', document.getElementById('titleRight').value.trim());
+  fd.append('title_right_start_sec', document.getElementById('titleRightStart').value || '0');
+  fd.append('title_right_end_sec', document.getElementById('titleRightEnd').value || '');
+  fd.append('title_right_interval_sec', document.getElementById('titleRightInterval').value || '0');
+  fd.append('title_right_show_sec', document.getElementById('titleRightShow').value || '3');
+  const tmi = document.getElementById('titleLeftMainImage').files[0];
+  if (tmi) fd.append('title_left_main_image', tmi);
+  const tsi = document.getElementById('titleLeftSubImage').files[0];
+  if (tsi) fd.append('title_left_sub_image', tsi);
+  const tri = document.getElementById('titleRightImage').files[0];
+  if (tri) fd.append('title_right_image', tri);
+
+  const tr = document.getElementById('transcriptFile').files[0];
+  if (tr) fd.append('transcript_file', tr);
+  fd.append('transcript_burn', document.getElementById('trBurn').checked ? '1' : '0');
+  fd.append('transcript_help_timing', document.getElementById('trTiming').checked ? '1' : '0');
+  fd.append('transcript_archive', document.getElementById('trArchive').checked ? '1' : '0');
+  const modeNow = selectedRadio('inferMode') || 'prod';
+  const doTransplant = modeNow === 'trial'
+    ? document.getElementById('transplantBOverlays').checked
+    : !!document.getElementById('transplantBOverlaysProd')?.checked;
+  fd.append('transplant_b_overlays', doTransplant ? '1' : '0');
+  if (modeNow === 'prod') {
+    syncOverlayRegionsJson();
+    const regions = document.getElementById('overlayRegionsJson').value;
+    if (regions) fd.append('overlay_regions_json', regions);
+  }
+
+  const beIntro = document.getElementById('bookendIntro').files[0];
+  if (beIntro) fd.append('bookend_intro', beIntro);
+  const beOpening = document.getElementById('bookendOpening').files[0];
+  if (beOpening) fd.append('bookend_opening', beOpening);
+  const beClosing = document.getElementById('bookendClosing').files[0];
+  if (beClosing) fd.append('bookend_closing', beClosing);
+  const beOutro = document.getElementById('bookendOutro').files[0];
+  if (beOutro) fd.append('bookend_outro', beOutro);
+  fd.append('bookend_xfade_sec', document.getElementById('bookendXfade').value || '0.8');
+
   const res = await fetch('/api/jobs/infer', { method:'POST', body:fd }).then(x => x.json());
   if (res.detail) return alert(res.detail);
   watchJob(res.job_id, mode === 'trial' ? '試產驗證 C' : '正式量產 C');
@@ -606,6 +1131,8 @@ function renderResult(jid, res) {
   const deliv = res.delivery || {};
   const carrierLabel = {
     upload: '自己提供的正面半身片',
+    greenscreen: '綠幕＋背景圖合成',
+    chroma: '綠幕＋背景圖合成',
     library: '參數庫驗證載體',
     catalog: '目錄集數載體',
     provided: '自己提供的正面半身片',

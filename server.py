@@ -226,6 +226,27 @@ async def api_create_teacher(
     return {"job_id": jid, "status": "RUNNING"}
 
 
+@app.post("/api/teachers/{teacher_id}/bake_clean_carrier")
+def api_bake_clean_carrier(teacher_id: str, force: str = Form("0")) -> dict[str, Any]:
+    """把參數庫原片去標題／字幕後回寫為乾淨母片。"""
+    jid = f"bake_{uuid.uuid4().hex[:10]}"
+    do_force = force.strip().lower() in ("1", "true", "yes", "on")
+    _job_update(jid, type="bake_clean", status="RUNNING", teacher_id=teacher_id, logs=[])
+
+    def _worker() -> None:
+        try:
+            from bake_clean_carrier import bake_teacher
+
+            info = bake_teacher(teacher_id, force=do_force)
+            _job_update(jid, status="DONE", result=info)
+        except Exception as e:
+            _job_log(jid, f"失敗：{e}")
+            _job_update(jid, status="ERROR", error=str(e), traceback=traceback.format_exc())
+
+    threading.Thread(target=_worker, daemon=True).start()
+    return {"job_id": jid, "status": "RUNNING"}
+
+
 @app.get("/api/teachers/{teacher_id}/versions")
 def api_teacher_versions(teacher_id: str) -> dict[str, Any]:
     try:
@@ -319,17 +340,54 @@ async def api_import_teacher(
     return {"job_id": jid, "status": "RUNNING"}
 
 
+def _save_upload(upload: UploadFile | None, folder: Path, prefix: str) -> Path | None:
+    if upload is None or not upload.filename:
+        return None
+    dest = folder / f"{prefix}_{Path(upload.filename).name}"
+    with dest.open("wb") as f:
+        shutil.copyfileobj(upload.file, f)
+    return dest
+
+
+def _flag01(v: str | None) -> bool:
+    return (v or "").strip().lower() in ("1", "true", "yes", "on")
+
+
 @app.post("/api/jobs/infer")
 async def api_infer(
     teacher_id: str = Form(...),
     b_audio: UploadFile = File(...),
     b_ref_video: UploadFile | None = File(None),
     carrier_video: UploadFile | None = File(None),
+    greenscreen_video: UploadFile | None = File(None),
+    background_image: UploadFile | None = File(None),
+    book_image: UploadFile | None = File(None),
+    transcript_file: UploadFile | None = File(None),
+    title_left_main_image: UploadFile | None = File(None),
+    title_left_sub_image: UploadFile | None = File(None),
+    title_right_image: UploadFile | None = File(None),
     library_version: str = Form(""),
     mode: str = Form("prod"),
     carrier_source: str = Form("auto"),
     carrier_page_url: str = Form(""),
     clean_overlays: str = Form(""),
+    no_book: str = Form("0"),
+    title_left_main: str = Form(""),
+    title_left_sub: str = Form(""),
+    title_right: str = Form(""),
+    title_right_start_sec: str = Form("0"),
+    title_right_end_sec: str = Form(""),
+    title_right_interval_sec: str = Form("0"),
+    title_right_show_sec: str = Form("3"),
+    transcript_burn: str = Form("0"),
+    transcript_help_timing: str = Form("0"),
+    transcript_archive: str = Form("0"),
+    transplant_b_overlays: str = Form("0"),
+    bookend_intro: UploadFile | None = File(None),
+    bookend_opening: UploadFile | None = File(None),
+    bookend_closing: UploadFile | None = File(None),
+    bookend_outro: UploadFile | None = File(None),
+    bookend_xfade_sec: str = Form(""),
 ) -> dict[str, Any]:
     jid = f"infer_{uuid.uuid4().hex[:10]}"
     j_up = UPLOADS_DIR / jid
@@ -339,17 +397,23 @@ async def api_infer(
     with b_path.open("wb") as f:
         shutil.copyfileobj(b_audio.file, f)
 
-    b_ref_path: Path | None = None
-    if b_ref_video is not None and b_ref_video.filename:
-        b_ref_path = j_up / f"ref_{b_ref_video.filename}"
-        with b_ref_path.open("wb") as f:
-            shutil.copyfileobj(b_ref_video.file, f)
-
-    carrier_path: Path | None = None
-    if carrier_video is not None and carrier_video.filename:
-        carrier_path = j_up / f"carrier_{carrier_video.filename}"
-        with carrier_path.open("wb") as f:
-            shutil.copyfileobj(carrier_video.file, f)
+    b_ref_path = _save_upload(b_ref_video, j_up, "ref")
+    carrier_path = _save_upload(carrier_video, j_up, "carrier")
+    greenscreen_path = _save_upload(greenscreen_video, j_up, "gs")
+    bg_path = _save_upload(background_image, j_up, "bg")
+    book_path = _save_upload(book_image, j_up, "book")
+    transcript_path = _save_upload(transcript_file, j_up, "tr")
+    t_main_img = _save_upload(title_left_main_image, j_up, "tmain")
+    t_sub_img = _save_upload(title_left_sub_image, j_up, "tsub")
+    t_right_img = _save_upload(title_right_image, j_up, "tright")
+    be_intro = _save_upload(bookend_intro, j_up, "be_intro")
+    be_opening = _save_upload(bookend_opening, j_up, "be_opening")
+    be_closing = _save_upload(bookend_closing, j_up, "be_closing")
+    be_outro = _save_upload(bookend_outro, j_up, "be_outro")
+    try:
+        be_xfade = float(bookend_xfade_sec) if (bookend_xfade_sec or "").strip() else None
+    except ValueError:
+        be_xfade = None
 
     mode_key = "trial" if mode.strip().lower().startswith("trial") else "prod"
     src_key = (carrier_source or "auto").strip().lower()
@@ -361,6 +425,33 @@ async def api_infer(
         clean_flag = False
     else:
         clean_flag = None
+
+    try:
+        right_start = float(title_right_start_sec or "0")
+    except ValueError:
+        right_start = 0.0
+    right_end: float | None
+    try:
+        right_end = float(title_right_end_sec) if (title_right_end_sec or "").strip() else None
+    except ValueError:
+        right_end = None
+    try:
+        right_interval = float(title_right_interval_sec or "0")
+    except ValueError:
+        right_interval = 0.0
+    try:
+        right_show = float(title_right_show_sec or "3")
+    except ValueError:
+        right_show = 3.0
+    # 載體來源決定是否去字：
+    # - library／library_clean：用已烘焙乾淨母片 → 不去字
+    # - library_raw／catalog：原片／目錄集 → 強制去字
+    # - greenscreen：本來就乾淨 → 不去字
+    if src_key in ("catalog", "library_raw", "library_reclean"):
+        clean_flag = True
+    elif src_key in ("library", "library_clean", "greenscreen", "chroma"):
+        clean_flag = False
+
     _job_update(
         jid,
         type="infer",
@@ -386,6 +477,30 @@ async def api_infer(
                 carrier_source=src_key,
                 carrier_page_url=carrier_page_url.strip() or None,
                 clean_overlays=clean_flag,
+                greenscreen_mp4=greenscreen_path,
+                background_image=bg_path,
+                book_image_path=book_path,
+                no_book=_flag01(no_book),
+                title_left_main=title_left_main,
+                title_left_sub=title_left_sub,
+                title_right=title_right,
+                title_right_start_sec=right_start,
+                title_right_end_sec=right_end,
+                title_right_interval_sec=right_interval,
+                title_right_show_sec=right_show,
+                title_left_main_image=t_main_img,
+                title_left_sub_image=t_sub_img,
+                title_right_image=t_right_img,
+                transcript_path=transcript_path,
+                transcript_burn=_flag01(transcript_burn),
+                transcript_help_timing=_flag01(transcript_help_timing),
+                transcript_archive=_flag01(transcript_archive),
+                transplant_b_overlays=_flag01(transplant_b_overlays),
+                bookend_intro=be_intro,
+                bookend_opening=be_opening,
+                bookend_closing=be_closing,
+                bookend_outro=be_outro,
+                bookend_xfade_sec=be_xfade,
             )
             _job_update(jid, status="DONE", result=res)
         except Exception as e:
@@ -407,9 +522,25 @@ def api_job_status(job_id: str) -> dict[str, Any]:
 
 @app.get("/api/jobs/{job_id}/video")
 def api_job_video(job_id: str) -> FileResponse:
+    jdir = JOBS_DIR / job_id
+    for name in (
+        "C_1080p25_bookended.mp4",
+        "C_1080p25_b_overlays.mp4",
+        "C_1080p25_sub.mp4",
+        "C_1080p25_titled.mp4",
+        "C_1080p25.mp4",
+    ):
+        p = jdir / name
+        if p.exists():
+            return FileResponse(str(p), media_type="video/mp4", filename=f"{job_id}_{name}")
+    raise HTTPException(404, "成片尚未產生")
+
+
+@app.get("/api/jobs/{job_id}/video_raw")
+def api_job_video_raw(job_id: str) -> FileResponse:
     p = JOBS_DIR / job_id / "C_1080p25.mp4"
     if not p.exists():
-        raise HTTPException(404, "成片尚未產生")
+        raise HTTPException(404, "純對嘴裸片尚未產生")
     return FileResponse(str(p), media_type="video/mp4", filename=f"{job_id}_C_1080p25.mp4")
 
 
