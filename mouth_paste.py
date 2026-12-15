@@ -11,6 +11,7 @@ FeatherTalk 原版 paste 會把整個臉部正方形（含下巴以下的脖子�
 """
 from __future__ import annotations
 
+import os
 import cv2
 import numpy as np
 
@@ -166,13 +167,13 @@ def mouth_blend_mask(
     return mask
 
 
-def paste_mouth_only(
+def paste_mouth_legacy(
     image: np.ndarray,
     prediction: np.ndarray,
     bbox: tuple[int, int, int, int],
     landmarks: np.ndarray | None,
 ) -> None:
-    """就地合成。嘴巴以外的原圖像素（含領夾與脖子）不經過 152 縮放。"""
+    """就地合成（舊版保守模式）。嘴巴以外的原圖像素（含領夾與脖子）不經過 152 縮放。"""
     if image.size == 0 or prediction is None:
         return
     xmin, ymin, xmax, ymax = _clip_bbox(image.shape, bbox)
@@ -197,3 +198,293 @@ def paste_mouth_only(
     pred_matched = match_prediction_color_to_frame(pred_box, orig, alpha[..., 0])
     blended = pred_matched.astype(np.float32) * alpha + orig.astype(np.float32) * (1.0 - alpha)
     image[ymin:ymax, xmin:xmax] = np.clip(blended, 0, 255).astype(np.uint8)
+
+
+class MouthPasteUniversalV2:
+    """跨老師／跨光線普適自適應嘴貼合器（預設開啟；FT_EXTREME_B=0 逐像素回退舊版）。"""
+
+    def __init__(self, force_extreme: bool | None = None) -> None:
+        self.force_extreme = force_extreme
+        self.fallback_count = 0
+        self._inner_cache: dict[tuple[int, int], np.ndarray] = {}
+        self._grain_152: np.ndarray | None = None
+        self._grain_cache: dict[tuple[int, int], np.ndarray] = {}
+        self.reset()
+
+    def reset(self) -> None:
+        self.extra_down: float | None = None
+        self.L_skin: float | None = None
+        self.a_skin: float | None = None
+        self.color_bias: np.ndarray | None = None
+        self.clarity_gain: float | None = None
+        self.grain_amp: float | None = None
+
+    def _is_extreme_enabled(self) -> bool:
+        if self.force_extreme is not None:
+            return bool(self.force_extreme)
+        return os.environ.get("FT_EXTREME_B", "1").strip().lower() not in ("0", "false", "off", "no")
+
+    def _get_inner_guard(self, crop_w: int, crop_h: int) -> np.ndarray:
+        key = (crop_w, crop_h)
+        cached = self._inner_cache.get(key)
+        if cached is not None:
+            return cached
+        inner152 = np.zeros((FACE_CROP_SIZE, FACE_CROP_SIZE), np.float32)
+        inner152[6:146, 6:146] = 1.0
+        inner152 = cv2.GaussianBlur(inner152, (0, 0), sigmaX=1.5, sigmaY=1.5)
+        guard = cv2.resize(inner152, (crop_w, crop_h), interpolation=cv2.INTER_LINEAR)
+        self._inner_cache[key] = guard
+        return guard
+
+    def _get_canonical_grain(self, crop_w: int, crop_h: int) -> np.ndarray:
+        key = (crop_w, crop_h)
+        cached = self._grain_cache.get(key)
+        if cached is not None:
+            return cached
+        if self._grain_152 is None:
+            rng = np.random.default_rng(20261215)
+            raw = rng.normal(0.0, 1.0, (FACE_CROP_SIZE, FACE_CROP_SIZE)).astype(np.float32)
+            bp = cv2.GaussianBlur(raw, (0, 0), 0.65) - cv2.GaussianBlur(raw, (0, 0), 1.8)
+            std = float(bp.std()) + 1e-6
+            self._grain_152 = (bp - float(bp.mean())) / std
+        g = cv2.resize(self._grain_152, (crop_w, crop_h), interpolation=cv2.INTER_LINEAR)
+        self._grain_cache[key] = g
+        return g
+
+    @staticmethod
+    def _slew_ema(prev: float | None, cur: float, alpha_new: float, max_step: float, lo: float, hi: float) -> float:
+        cur_c = float(np.clip(cur, lo, hi))
+        if prev is None:
+            return cur_c
+        target = (1.0 - alpha_new) * prev + alpha_new * cur_c
+        delta = float(np.clip(target - prev, -max_step, max_step))
+        return float(np.clip(prev + delta, lo, hi))
+
+    def paste(
+        self,
+        image: np.ndarray,
+        prediction: np.ndarray,
+        bbox: tuple[int, int, int, int],
+        landmarks: np.ndarray | None,
+    ) -> None:
+        if image is None or image.size == 0 or prediction is None:
+            return
+        if not self._is_extreme_enabled() or landmarks is None or len(landmarks) < 110:
+            paste_mouth_legacy(image, prediction, bbox, landmarks)
+            return
+
+        pts = np.asarray(landmarks, dtype=np.float32)
+        if not np.isfinite(pts).all():
+            self.fallback_count += 1
+            paste_mouth_legacy(image, prediction, bbox, landmarks)
+            return
+
+        xmin, ymin, xmax, ymax = _clip_bbox(image.shape, bbox)
+        crop_w = xmax - xmin
+        crop_h = ymax - ymin
+        if crop_w < 24 or crop_h < 24:
+            self.fallback_count += 1
+            paste_mouth_legacy(image, prediction, bbox, landmarks)
+            return
+
+        try:
+            pred_144 = prediction
+            if pred_144.shape[0] != FACE_INNER_SIZE or pred_144.shape[1] != FACE_INNER_SIZE:
+                pred_144 = cv2.resize(pred_144, (FACE_INNER_SIZE, FACE_INNER_SIZE), interpolation=cv2.INTER_LINEAR)
+            canvas = cv2.copyMakeBorder(
+                pred_144, FACE_BORDER, FACE_BORDER, FACE_BORDER, FACE_BORDER, cv2.BORDER_REPLICATE
+            )
+            pred_box_u8 = cv2.resize(canvas, (crop_w, crop_h), interpolation=cv2.INTER_LANCZOS4)
+
+            orig_u8 = image[ymin:ymax, xmin:xmax]
+            orig_lab = cv2.cvtColor(orig_u8, cv2.COLOR_BGR2LAB).astype(np.float32)
+            pred_lab = cv2.cvtColor(pred_box_u8, cv2.COLOR_BGR2LAB).astype(np.float32)
+
+            pts_local = pts - np.array([float(xmin), float(ymin)], dtype=np.float32)
+            outer_lip = pts_local[90:102]
+            subnasale_y = float(pts_local[60, 1])
+            chin_y = float(pts_local[:, 1].max())
+
+            lx1, ly1 = outer_lip.min(axis=0)
+            lx2, ly2 = outer_lip.max(axis=0)
+            mw = max(8.0, float(lx2 - lx1))
+            mh = max(6.0, float(ly2 - ly1))
+            cx = 0.5 * float(lx1 + lx2)
+
+            xb0 = max(0, int(round(cx - 0.28 * mw)))
+            xb1 = min(crop_w, int(round(cx + 0.28 * mw)))
+            yb0 = max(0, int(round(ly1 + 0.30 * mh)))
+            yb1 = min(crop_h, int(round(min(chin_y - 5.0, ly2 + 0.16 * crop_w))))
+
+            raw_extra = 0.0
+            if xb1 > xb0 + 2 and yb1 > yb0 + 4:
+                sub_lab = pred_lab[yb0:yb1, xb0:xb1]
+                rb0 = max(0, int(round(min(chin_y - 7.0, ly2 + 0.12 * crop_w))))
+                rb1 = min(crop_h, int(round(min(chin_y - 2.0, ly2 + 0.17 * crop_w))))
+                ref_sub = pred_lab[rb0:rb1, xb0:xb1] if rb1 > rb0 + 1 else sub_lab[-min(4, sub_lab.shape[0]):, :]
+                L_ref_med = float(np.median(ref_sub[:, :, 0]))
+                a_ref_med = float(np.median(ref_sub[:, :, 1]))
+
+                score_map = (sub_lab[:, :, 1] - a_ref_med) * 1.15 + np.maximum(0.0, 0.78 * L_ref_med - sub_lab[:, :, 0]) * 0.55
+                ref_map = (ref_sub[:, :, 1] - a_ref_med) * 1.15 + np.maximum(0.0, 0.78 * L_ref_med - ref_sub[:, :, 0]) * 0.55
+                ref_score = float(np.median(ref_map))
+                ref_mad = float(np.median(np.abs(ref_map - ref_score)))
+                row_score = score_map.mean(axis=1)
+
+                hit_idx = np.where(row_score > ref_score + max(4.5, 2.2 * ref_mad))[0]
+                if hit_idx.size > 0:
+                    raw_extra = float(np.clip(float(yb0 + int(hit_idx.max())) - ly2, 0.0, crop_w * 0.105))
+
+            if self.extra_down is None:
+                self.extra_down = raw_extra
+            elif raw_extra > self.extra_down:
+                self.extra_down = 0.60 * raw_extra + 0.40 * self.extra_down
+            else:
+                self.extra_down = 0.25 * raw_extra + 0.75 * self.extra_down
+
+            pad_x = max(3.5, crop_w * 0.020)
+            pad_top = max(3.0, crop_w * 0.018)
+            pad_bot = max(4.5, crop_w * 0.024) + float(self.extra_down)
+
+            exp_pts = outer_lip.copy()
+            exp_pts[0, 0] -= pad_x
+            exp_pts[[1, 11], 0] -= 0.75 * pad_x
+            exp_pts[6, 0] += pad_x
+            exp_pts[[5, 7], 0] += 0.75 * pad_x
+            exp_pts[[1, 2, 3, 4, 5], 1] = np.maximum(
+                subnasale_y + max(5.0, crop_w * 0.028),
+                exp_pts[[1, 2, 3, 4, 5], 1] - pad_top,
+            )
+            exp_pts[[7, 8, 9, 10, 11], 1] = np.minimum(
+                chin_y - max(7.5, crop_w * 0.040),
+                exp_pts[[7, 8, 9, 10, 11], 1] + pad_bot,
+            )
+
+            hull = cv2.convexHull(np.round(exp_pts).astype(np.int32))
+            core_mask = np.zeros((crop_h, crop_w), np.uint8)
+            cv2.fillConvexPoly(core_mask, hull, 255)
+            dist_out = cv2.distanceTransform(255 - core_mask, cv2.DIST_L2, 5)
+
+            yy, _ = np.mgrid[0:crop_h, 0:crop_w].astype(np.float32)
+            fw_top = max(6.0, crop_w * 0.032)
+            fw_bot = max(8.0, crop_w * 0.042)
+            fw_map = fw_top + (fw_bot - fw_top) * np.clip((yy - ly1) / max(8.0, mh), 0.0, 1.0)
+            t = np.clip(1.0 - dist_out / fw_map, 0.0, 1.0)
+            alpha = t * t * (3.0 - 2.0 * t)
+
+            alpha *= np.clip((yy - (subnasale_y + 1.5)) / max(3.5, crop_w * 0.020), 0.0, 1.0)
+            alpha *= np.clip((chin_y - 2.0 - yy) / max(5.0, crop_w * 0.028), 0.0, 1.0)
+            alpha *= self._get_inner_guard(crop_w, crop_h)
+            np.clip(alpha, 0.0, 1.0, out=alpha)
+
+            raw_lip_mask = np.zeros((crop_h, crop_w), np.uint8)
+            raw_hull = cv2.convexHull(np.round(outer_lip).astype(np.int32))
+            cv2.fillConvexPoly(raw_lip_mask, raw_hull, 255)
+            dist_from_raw_lip = cv2.distanceTransform(255 - raw_lip_mask, cv2.DIST_L2, 5)
+
+            skin_ring = (
+                (dist_out > 0.5)
+                & (dist_out < fw_map * 1.35)
+                & (dist_from_raw_lip > 3.0)
+                & (orig_lab[:, :, 0] > 38.0)
+                & (orig_lab[:, :, 0] < 240.0)
+                & (pred_lab[:, :, 0] > 38.0)
+            )
+            if int(skin_ring.sum()) < 24:
+                if self.L_skin is None:
+                    self.fallback_count += 1
+                    paste_mouth_legacy(image, prediction, bbox, landmarks)
+                    return
+            else:
+                cur_L_skin = float(np.median(orig_lab[:, :, 0][skin_ring]))
+                cur_a_skin = float(np.median(orig_lab[:, :, 1][skin_ring]))
+                if cur_L_skin < 35.0 or cur_L_skin > 242.0:
+                    self.fallback_count += 1
+                    paste_mouth_legacy(image, prediction, bbox, landmarks)
+                    return
+                self.L_skin = self._slew_ema(self.L_skin, cur_L_skin, 0.10, 1.2, 35.0, 242.0)
+                self.a_skin = self._slew_ema(self.a_skin, cur_a_skin, 0.10, 1.2, 110.0, 175.0)
+
+                dL = float(np.clip(np.median(orig_lab[:, :, 0][skin_ring] - pred_lab[:, :, 0][skin_ring]), -9.0, 9.0))
+                da = float(np.clip(np.median(orig_lab[:, :, 1][skin_ring] - pred_lab[:, :, 1][skin_ring]), -8.0, 8.0))
+                db = float(np.clip(np.median(orig_lab[:, :, 2][skin_ring] - pred_lab[:, :, 2][skin_ring]), -10.0, 10.0))
+                cur_bias = np.array([dL, da, db], dtype=np.float32)
+                if self.color_bias is None:
+                    self.color_bias = cur_bias
+                else:
+                    target_bias = 0.80 * self.color_bias + 0.20 * cur_bias
+                    step = np.clip(target_bias - self.color_bias, -0.8, 0.8)
+                    self.color_bias = self.color_bias + step
+
+            assert self.L_skin is not None and self.a_skin is not None
+            cavity_thr = float(np.clip(0.58 * self.L_skin, 42.0, 96.0))
+
+            if self.color_bias is not None:
+                l_gate = np.clip((pred_lab[:, :, 0] - (cavity_thr - 18.0)) / 28.0, 0.0, 1.0)
+                teeth_bright = np.clip(
+                    (pred_lab[:, :, 0] - 0.86 * self.L_skin) / max(15.0, 0.22 * self.L_skin), 0.0, 1.0
+                )
+                teeth_neutral = np.clip(((self.a_skin + 4.0) - pred_lab[:, :, 1]) / 8.0, 0.0, 1.0)
+                teeth_damp = 1.0 - 0.65 * teeth_bright * teeth_neutral
+                pred_lab[:, :, 0] += float(self.color_bias[0]) * l_gate
+                pred_lab[:, :, 1] += float(self.color_bias[1]) * teeth_damp
+                pred_lab[:, :, 2] += float(self.color_bias[2]) * teeth_damp
+
+            pL = pred_lab[:, :, 0]
+            if int(skin_ring.sum()) >= 24:
+                orig_det_ring = (orig_lab[:, :, 0] - cv2.GaussianBlur(orig_lab[:, :, 0], (0, 0), 1.05))[skin_ring]
+                pred_det_ring = (pL - cv2.GaussianBlur(pL, (0, 0), 1.05))[skin_ring]
+                hf_orig = float(np.std(orig_det_ring))
+                hf_pred = float(np.std(pred_det_ring)) + 1e-3
+                raw_gain = float(np.clip((hf_orig / hf_pred - 1.0) * 0.32, 0.0, 0.44))
+                self.clarity_gain = self._slew_ema(self.clarity_gain, raw_gain, 0.08, 0.015, 0.0, 0.44)
+
+                orig_fine_ring = (orig_lab[:, :, 0] - cv2.GaussianBlur(orig_lab[:, :, 0], (0, 0), 0.75))[skin_ring]
+                raw_grain = float(np.clip(np.median(np.abs(orig_fine_ring)) * 0.45, 0.0, 1.35))
+                self.grain_amp = self._slew_ema(self.grain_amp, raw_grain, 0.08, 0.05, 0.0, 1.35)
+
+            clarity_g = 0.25 if self.clarity_gain is None else self.clarity_gain
+            grain_a = 0.0 if self.grain_amp is None else self.grain_amp
+
+            orig_hf = np.clip(orig_lab[:, :, 0] - cv2.GaussianBlur(orig_lab[:, :, 0], (0, 0), 1.45), -8.0, 8.0)
+            a_skin_gate = np.clip((dist_from_raw_lip - 3.5) / 4.5, 0.0, 1.0)
+            pred_skin_gate = np.clip((pL - (cavity_thr + 6.0)) / 24.0, 0.0, 1.0) * np.clip(
+                ((self.a_skin + 9.0) - pred_lab[:, :, 1]) / 9.0, 0.0, 1.0
+            )
+            pore_w = 0.80 * a_skin_gate * pred_skin_gate
+
+            mouth_core_w = (1.0 - a_skin_gate * pred_skin_gate) * np.clip(alpha * 1.25, 0.0, 1.0)
+            pred_detail = pL - cv2.GaussianBlur(pL, (0, 0), 1.05)
+            clarity_boost = np.clip(clarity_g * pred_detail, -7.5, 7.5) * mouth_core_w
+            cavity_amp = float(np.clip(3.2 + 3.0 * (clarity_g / 0.44), 3.0, 6.2))
+            cavity_t = np.clip((cavity_thr - pL) / max(20.0, cavity_thr), 0.0, 1.0)
+            cavity_pull = -cavity_amp * (cavity_t ** 1.45) * mouth_core_w
+
+            grain_delta = 0.0
+            if os.environ.get("FT_MOUTH_GRAIN", "1").strip().lower() not in ("0", "false", "off", "no") and grain_a > 0.01:
+                grain_delta = self._get_canonical_grain(crop_w, crop_h) * (grain_a * mouth_core_w)
+
+            pred_lab[:, :, 0] = np.clip(pL + pore_w * orig_hf + clarity_boost + cavity_pull + grain_delta, 0.0, 255.0)
+
+            pred_bgr = cv2.cvtColor(np.clip(pred_lab, 0.0, 255.0).astype(np.uint8), cv2.COLOR_LAB2BGR)
+            a3 = alpha[..., None]
+            blended = pred_bgr.astype(np.float32) * a3 + orig_u8.astype(np.float32) * (1.0 - a3)
+            image[ymin:ymax, xmin:xmax] = np.clip(blended, 0, 255).astype(np.uint8)
+        except Exception:
+            self.fallback_count += 1
+            paste_mouth_legacy(image, prediction, bbox, landmarks)
+
+
+def create_mouth_paster(extreme: bool | None = None) -> MouthPasteUniversalV2:
+    """為單次影片推論建立獨立狀態的嘴貼合器（避免跨片 EMA 殘留）。"""
+    return MouthPasteUniversalV2(force_extreme=extreme)
+
+
+def paste_mouth_only(
+    image: np.ndarray,
+    prediction: np.ndarray,
+    bbox: tuple[int, int, int, int],
+    landmarks: np.ndarray | None,
+) -> None:
+    """就地合成入口（依 FT_EXTREME_B 預設 1 使用普適 v2；0 退回舊版）。"""
+    create_mouth_paster().paste(image, prediction, bbox, landmarks)

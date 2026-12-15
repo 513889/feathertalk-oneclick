@@ -633,6 +633,8 @@ def run_lipsync_job(
     bookend_outro: Path | None = None,
     bookend_xfade_sec: float | None = None,
     overlay_regions_path: Path | None = None,
+    extreme_mouth_paste: bool | None = None,
+    audio_offset_ms: float = 0.0,
 ) -> dict[str, Any]:
     """
     對嘴推論（試產／量產）：
@@ -911,6 +913,17 @@ def run_lipsync_job(
 
     out_c = jdir / "C_1080p25.mp4"
     local_ckpt = Path(ver.get("local_ckpt_path") or teacher.get("local_ckpt_path") or "")
+    if extreme_mouth_paste is None:
+        use_extreme = os.environ.get("FT_EXTREME_B", "1").strip().lower() not in ("0", "false", "off", "no")
+    else:
+        use_extreme = bool(extreme_mouth_paste)
+    prof_off_50hz = int(ver.get("sync_offset_50hz", teacher.get("sync_offset_50hz", 0)) or 0)
+    ui_off_50hz = int(round(max(-600.0, min(600.0, float(audio_offset_ms or 0.0))) / 20.0))
+    total_off_50hz = prof_off_50hz + ui_off_50hz
+    log_cb(
+        f"對嘴貼合與同步：極致嘴周貼合={'開啟' if use_extreme else '關閉'}；"
+        f"音畫微調={total_off_50hz * 20:+d}ms（老師庫預設={prof_off_50hz * 20:+d}ms，介面微調={ui_off_50hz * 20:+d}ms）"
+    )
     if _use_local_gpu():
         log_cb("步驟 3/5：本機 GPU FeatherTalk 推論（1080p 25格）...")
         if not local_ckpt.exists():
@@ -922,6 +935,8 @@ def run_lipsync_job(
             local_out_c_mp4=out_c,
             log_cb=log_cb,
             teacher_id=teacher_id,
+            extreme_mouth_paste=use_extreme,
+            sync_offset_50hz=total_off_50hz,
         )
     else:
         log_cb("步驟 3/5：AutoDL FeatherTalk 推論...")

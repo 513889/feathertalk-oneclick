@@ -374,6 +374,26 @@
         <input type="number" id="bookendXfade" value="0.8" min="0.1" max="3" step="0.1" />
       </div>
 
+      <details style="margin-top:14px; border:1px solid var(--line); border-radius:10px; padding:10px 12px; background:rgba(15,23,42,0.45);">
+        <summary style="cursor:pointer; font-size:13px; color:var(--muted); user-select:none;">
+          畫面或嘴型拍點有異常時才點此微調（平常請勿更動）
+        </summary>
+        <div style="margin-top:10px;">
+          <div class="checkrow">
+            <input type="checkbox" id="extremeMouthPaste" checked />
+            <div>
+              <div>自動還原嘴邊毛孔與清晰度（預設開啟）</div>
+              <div class="hint">平常保持打勾即可（自動適應不同老師膚色與光線，保護法令紋與下巴不模糊）。只有遇到特殊老舊影片、覺得嘴邊顏色或邊緣怪怪的，才取消打勾改用保守模式重跑。</div>
+            </div>
+          </div>
+          <div class="field" style="margin-top:10px; max-width:340px;">
+            <label>嘴型快慢微調（毫秒 ms，預設 0 ＝ 正常不微調）</label>
+            <input type="number" id="audioOffsetMs" value="0" min="-400" max="400" step="20" />
+            <div class="hint">平常保持 0 即可。只有看完覺得「聲音先出來、嘴巴慢半拍」才填正數（如 40 或 80 讓嘴快一點）；覺得「嘴巴先動、聲音才出來」才填負數（如 -40 或 -80；每 20 為半格、40 為一格）。</div>
+          </div>
+        </div>
+      </details>
+
       <span class="section-label">輸出倉庫</span>
       <div class="pathbox">
         <input type="text" id="deliveryRoot" placeholder="載入中…" />
@@ -1062,6 +1082,9 @@ async function startInfer() {
   const beOutro = document.getElementById('bookendOutro').files[0];
   if (beOutro) fd.append('bookend_outro', beOutro);
   fd.append('bookend_xfade_sec', document.getElementById('bookendXfade').value || '0.8');
+  const empEl = document.getElementById('extremeMouthPaste');
+  fd.append('extreme_mouth_paste', (!empEl || empEl.checked) ? '1' : '0');
+  fd.append('audio_offset_ms', document.getElementById('audioOffsetMs')?.value || '0');
 
   const res = await fetch('/api/jobs/infer', { method:'POST', body:fd }).then(x => x.json());
   if (res.detail) return alert(res.detail);

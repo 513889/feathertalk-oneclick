@@ -9,4 +9,5 @@ set FT_BACKEND=local
 set FT_HOST=0.0.0.0
 set FT_PORT=8792
 set FT_MATCH_LOOK_TO_B=0
+set FT_EXTREME_B=1
 "C:\pinokio\api\latentsync15-numeric-5060-test\env\Scripts\python.exe" server.py 1>>logs\server_8792.out.log 2>>logs\server_8792.err.log

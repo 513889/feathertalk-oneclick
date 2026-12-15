@@ -204,8 +204,10 @@ def infer_local(
     log_cb: Callable[[str], None],
     ft_dir: Path = DEFAULT_FT_DIR,
     teacher_id: str | None = None,
+    extreme_mouth_paste: bool | None = None,
+    sync_offset_50hz: int = 0,
 ) -> Path:
-    """使用本機 GPU 執行 FeatherTalk 推論並輸出 1080p 25格成片 C。"""
+    """使用本機 GPU 執行 FeatherTalk 推論並輸出 1080p 25格成片 C（單次高保真 BT.709 封裝）。"""
     py = sys.executable
     jdir = local_out_c_mp4.parent
     # 推論中間檔也走 ASCII，避免 OpenCV 踩中文路徑（job_id 常含中文老師名）
@@ -251,50 +253,38 @@ def infer_local(
         timeout=1800,
     )
 
-    raw_c = jdir / "C_raw.mp4"
     infer_py = Path(__file__).resolve().parent / "vendor" / "inference_mouth_only.py"
-    log_cb("本機 GPU：執行 FeatherTalk 對嘴推論（只貼嘴巴，領夾與脖子維持原片）...")
+    if extreme_mouth_paste is None:
+        use_ext = os.environ.get("FT_EXTREME_B", "1").strip().lower() not in ("0", "false", "off", "no")
+    else:
+        use_ext = bool(extreme_mouth_paste)
+    off_50hz = int(sync_offset_50hz or 0)
+    log_cb(
+        f"本機 GPU：極致嘴周貼合={'開啟(普適v2)' if use_ext else '關閉(舊版保守)'}，"
+        f"音畫同步偏移={off_50hz:+d}（{off_50hz * 20:+d} ms）"
+    )
+    local_out_c_mp4.parent.mkdir(parents=True, exist_ok=True)
     infer_env = os.environ.copy()
     infer_env["FEATHERTALK_DIR"] = str(ft_dir)
+    infer_env["FT_EXTREME_B"] = "1" if use_ext else "0"
     _run(
         [
             py, str(infer_py),
             "--dataset", str(infer_dir),
             "--audio_feat", str(b_feat),
-            "--audio_wav", str(b_wav),
             "--checkpoint", str(local_ckpt),
             "--model", "feathertalk",
-            "--save_path", str(raw_c),
+            "--save_path", str(local_out_c_mp4),
+            "--direct_bt709_wav", str(b_wav),
+            "--extreme_mouth_paste", "1" if use_ext else "0",
+            "--audio_offset_50hz", str(off_50hz),
         ],
         cwd=ft_dir,
         log_cb=log_cb,
         timeout=7200,
         env=infer_env,
     )
-
-    vf = (
-        f"fps={TARGET_FPS},"
-        f"scale={TARGET_WIDTH}:{TARGET_HEIGHT}:force_original_aspect_ratio=decrease,"
-        f"pad={TARGET_WIDTH}:{TARGET_HEIGHT}:(ow-iw)/2:(oh-ih)/2"
-    )
-    log_cb("本機 GPU：封裝 1080p 25格成片 C...")
-    _run(
-        [
-            "ffmpeg", "-y", "-loglevel", "error",
-            "-i", str(raw_c), "-i", str(b_wav),
-            "-vf", vf, "-vsync", "cfr",
-            "-map", "0:v:0", "-map", "1:a:0",
-            "-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p",
-            "-colorspace", "bt709", "-color_primaries", "bt709",
-            "-color_trc", "bt709", "-color_range", "tv",
-            "-c:a", "aac", "-ar", str(OUTPUT_AUDIO_SR), "-ac", "1", "-b:a", "192k",
-            "-shortest", "-movflags", "+faststart",
-            str(local_out_c_mp4),
-        ],
-        cwd=ft_dir,
-        log_cb=log_cb,
-        timeout=1800,
-    )
+    if not local_out_c_mp4.exists() or local_out_c_mp4.stat().st_size < 1024:
+        raise RuntimeError(f"本機 GPU 單次封裝失敗，找不到輸出：{local_out_c_mp4}")
     shutil.rmtree(infer_dir, ignore_errors=True)
-    raw_c.unlink(missing_ok=True)
     return local_out_c_mp4

@@ -388,6 +388,8 @@ async def api_infer(
     bookend_closing: UploadFile | None = File(None),
     bookend_outro: UploadFile | None = File(None),
     bookend_xfade_sec: str = Form(""),
+    extreme_mouth_paste: str = Form("1"),
+    audio_offset_ms: str = Form("0"),
 ) -> dict[str, Any]:
     jid = f"infer_{uuid.uuid4().hex[:10]}"
     j_up = UPLOADS_DIR / jid
@@ -414,6 +416,11 @@ async def api_infer(
         be_xfade = float(bookend_xfade_sec) if (bookend_xfade_sec or "").strip() else None
     except ValueError:
         be_xfade = None
+    ext_flag = (extreme_mouth_paste or "1").strip().lower() not in ("0", "false", "no", "off")
+    try:
+        off_ms = max(-600.0, min(600.0, float(audio_offset_ms or "0")))
+    except ValueError:
+        off_ms = 0.0
 
     mode_key = "trial" if mode.strip().lower().startswith("trial") else "prod"
     src_key = (carrier_source or "auto").strip().lower()
@@ -501,6 +508,8 @@ async def api_infer(
                 bookend_closing=be_closing,
                 bookend_outro=be_outro,
                 bookend_xfade_sec=be_xfade,
+                extreme_mouth_paste=ext_flag,
+                audio_offset_ms=off_ms,
             )
             _job_update(jid, status="DONE", result=res)
         except Exception as e:

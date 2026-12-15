@@ -39,10 +39,34 @@ from face_utils import (
     reshape_audio_feat,
 )
 from model import IMAGE_SIZE, MODEL_TYPES, load_visual_model
-from mouth_paste import paste_mouth_only
+from mouth_paste import create_mouth_paster
 
 
 OUTPUT_FPS = 25
+
+
+def _find_ffmpeg() -> str:
+    known = r"C:\Program Files\ffmpeg-20260112-full_build\bin\ffmpeg.exe"
+    if os.path.isfile(known):
+        return known
+    return shutil.which("ffmpeg") or "ffmpeg"
+
+
+def apply_50hz_offset(features: np.ndarray, offset_50hz: int) -> np.ndarray:
+    """Shift 50Hz HuBERT features along time (1 unit = 20ms). +k advances, -k delays."""
+    if not offset_50hz:
+        return features
+    flat = features.reshape(-1, features.shape[-1])
+    total = flat.shape[0]
+    out = np.zeros_like(flat)
+    if offset_50hz > 0:
+        if offset_50hz < total:
+            out[: total - offset_50hz] = flat[offset_50hz:]
+    else:
+        shift = -offset_50hz
+        if shift < total:
+            out[shift:] = flat[: total - shift]
+    return out.reshape(features.shape)
 
 
 def parse_args() -> argparse.Namespace:
@@ -57,6 +81,23 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--save_path", required=True)
     parser.add_argument(
         "--audio_wav", default="", help="optional WAV merged into the output video"
+    )
+    parser.add_argument(
+        "--extreme_mouth_paste",
+        choices=("auto", "0", "1"),
+        default="auto",
+        help="universal v2 adaptive mouth paste (auto=FT_EXTREME_B env, default 1)",
+    )
+    parser.add_argument(
+        "--audio_offset_50hz",
+        type=int,
+        default=0,
+        help="50Hz HuBERT token shift (1 unit = 20ms; + advances mouth, - delays mouth)",
+    )
+    parser.add_argument(
+        "--direct_bt709_wav",
+        default="",
+        help="if set, pipe raw bgr24 frames directly to ffmpeg BT.709 1080p25 MP4 muxed with this WAV",
     )
     return parser.parse_args()
 
@@ -138,6 +179,10 @@ def run(args: argparse.Namespace, device: torch.device | None = None) -> None:
         "cuda" if torch.cuda.is_available() else "cpu"
     )
     features = np.load(args.audio_feat).astype(np.float32)
+    off_50hz = int(getattr(args, "audio_offset_50hz", 0) or 0)
+    if off_50hz:
+        features = apply_50hz_offset(features, off_50hz)
+        print(f"[SYNC] applied 50Hz feature offset = {off_50hz:+d} ({off_50hz * 20:+d} ms)", flush=True)
     image_dir = os.path.join(args.dataset, "full_body_img")
     landmark_dir = os.path.join(args.dataset, "landmarks")
     frame_count = sum(name.endswith(".jpg") for name in os.listdir(image_dir))
@@ -146,17 +191,48 @@ def run(args: argparse.Namespace, device: torch.device | None = None) -> None:
         raise FileNotFoundError("resource frame 0.jpg was not found")
     height, width = first_image.shape[:2]
 
+    direct_wav = str(getattr(args, "direct_bt709_wav", "") or "").strip()
+    enc_proc: subprocess.Popen | None = None
+    writer = None
     temporary_video = args.save_path
-    if args.audio_wav:
-        root, extension = os.path.splitext(args.save_path)
-        temporary_video = f"{root}.silent{extension or '.mp4'}"
-    writer = cv2.VideoWriter(
-        temporary_video, select_fourcc(temporary_video), OUTPUT_FPS, (width, height)
-    )
+    if direct_wav:
+        os.makedirs(os.path.dirname(os.path.abspath(args.save_path)), exist_ok=True)
+        ff = _find_ffmpeg()
+        vf = (
+            "scale=1920:1080:force_original_aspect_ratio=decrease,"
+            "pad=1920:1080:(ow-iw)/2:(oh-ih)/2,"
+            "scale=in_range=pc:out_range=tv:out_color_matrix=bt709,"
+            "format=yuv420p"
+        )
+        enc_proc = subprocess.Popen(
+            [
+                ff, "-v", "error", "-y",
+                "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{width}x{height}", "-r", str(OUTPUT_FPS), "-i", "pipe:0",
+                "-i", direct_wav,
+                "-map", "0:v:0", "-map", "1:a:0",
+                "-vf", vf,
+                "-c:v", "libx264", "-preset", "fast", "-crf", "16",
+                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv",
+                "-c:a", "aac", "-ar", "44100", "-ac", "1", "-b:a", "192k",
+                "-shortest", "-movflags", "+faststart",
+                args.save_path,
+            ],
+            stdin=subprocess.PIPE,
+        )
+    else:
+        if args.audio_wav:
+            root, extension = os.path.splitext(args.save_path)
+            temporary_video = f"{root}.silent{extension or '.mp4'}"
+        writer = cv2.VideoWriter(
+            temporary_video, select_fourcc(temporary_video), OUTPUT_FPS, (width, height)
+        )
 
+    ext_choice = getattr(args, "extreme_mouth_paste", "auto")
+    ext_flag: bool | None = True if ext_choice == "1" else (False if ext_choice == "0" else None)
+    paster = create_mouth_paster(extreme=ext_flag)
     model = load_model(args.checkpoint, device, getattr(args, "model", "auto"))
     picker = FramePicker(frame_count)
-    print("mouth-only composite: collar, lapel mic, neck and cheeks stay original", flush=True)
+    print(f"mouth-only composite (extreme={ext_choice}, offset_50hz={off_50hz:+d}): collar, lapel mic, neck and cheeks stay original", flush=True)
     with torch.no_grad():
         for frame_index in range(features.shape[0]):
             resource_index = picker.next()
@@ -173,13 +249,26 @@ def run(args: argparse.Namespace, device: torch.device | None = None) -> None:
             prediction = (
                 prediction.cpu().numpy().transpose(1, 2, 0) * 255.0
             ).clip(0, 255).astype(np.uint8)
-            paste_mouth_only(image, prediction, bbox, landmarks)
-            writer.write(image)
-    writer.release()
+            paster.paste(image, prediction, bbox, landmarks)
+            if enc_proc is not None:
+                assert enc_proc.stdin is not None
+                enc_proc.stdin.write(image.tobytes())
+            else:
+                assert writer is not None
+                writer.write(image)
 
-    if args.audio_wav:
-        merge_audio(temporary_video, args.audio_wav, args.save_path)
-        os.remove(temporary_video)
+    if enc_proc is not None:
+        assert enc_proc.stdin is not None
+        enc_proc.stdin.close()
+        rc = enc_proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg direct encode failed with exit code {rc}")
+    else:
+        assert writer is not None
+        writer.release()
+        if args.audio_wav:
+            merge_audio(temporary_video, args.audio_wav, args.save_path)
+            os.remove(temporary_video)
 
 
 if __name__ == "__main__":
