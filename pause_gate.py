@@ -31,7 +31,7 @@ TAIL_FRAMES = 8
 # the live prediction so the release has finished one frame before resume.
 RELEASE_SCALE = {8: 1.0, 7: 1.0, 6: 1.0, 5: 1.0, 4: 0.65, 3: 0.35, 2: 0.12}
 RELEASE_MEAN = float(np.mean([RELEASE_SCALE[d] for d in (8, 7, 6, 5, 4)]))
-DEFAULT_ALPHA = 0.62
+DEFAULT_ALPHA = 0.63
 TARGET_OPEN = 0.0142
 # Training-overlap ranges on the B timeline (seconds). Tuning only.
 OVERLAP_RANGES_S = ((0.0, 55.0), (94.0, 157.0), (187.0, 210.0))

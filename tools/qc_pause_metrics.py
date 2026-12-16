@@ -466,6 +466,42 @@ def cmd_phoneme(args: argparse.Namespace) -> None:
     log(json.dumps({"n_spans": len(spans), "score": score}, ensure_ascii=False))
 
 
+def cmd_summarize(args: argparse.Namespace) -> None:
+    """Metric 1 from sequential FaceMesh series. Window is frames -8..-4 inclusive."""
+    rows = load_pauses_csv(Path(args.csv))
+    c_open = np.load(args.c_npy)
+    b_open = np.load(args.b_npy)
+    c_means, b_means = [], []
+    larger = 0
+    onsets = []
+    for row in rows:
+        resume = resume_frame(row)
+        c_slice = c_open[resume - 8 : resume - 3]
+        b_slice = b_open[resume - 8 : resume - 3]
+        if not (np.isfinite(c_slice).any() and np.isfinite(b_slice).any()):
+            continue
+        c_mean = float(np.nanmean(c_slice))
+        b_mean = float(np.nanmean(b_slice))
+        c_means.append(c_mean)
+        b_means.append(b_mean)
+        if c_mean > b_mean:
+            larger += 1
+        after = c_open[resume : resume + 8]
+        delay = onset_delay(list(after))
+        if delay is not None:
+            onsets.append(delay)
+    payload = {
+        "n": len(c_means),
+        "larger": larger,
+        "mean_c": float(np.mean(c_means)) if c_means else None,
+        "mean_b": float(np.mean(b_means)) if b_means else None,
+        "onset_median": float(np.median(onsets)) if onsets else None,
+        "onset_mean": float(np.mean(onsets)) if onsets else None,
+    }
+    Path(args.out).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+    log(json.dumps(payload))
+
+
 def cmd_compare(args: argparse.Namespace) -> None:
     """Paired static FaceMesh on the same frame lists for OFF (existing) and ON (rendered)."""
     manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
@@ -534,6 +570,13 @@ def main() -> None:
     phoneme.add_argument("--b-npy", required=True)
     phoneme.add_argument("--out", required=True)
     phoneme.set_defaults(func=cmd_phoneme)
+
+    summary = sub.add_parser("summarize")
+    summary.add_argument("--c-npy", required=True)
+    summary.add_argument("--b-npy", required=True)
+    summary.add_argument("--csv", required=True)
+    summary.add_argument("--out", required=True)
+    summary.set_defaults(func=cmd_summarize)
 
     compare = sub.add_parser("compare")
     compare.add_argument("--manifest", required=True)

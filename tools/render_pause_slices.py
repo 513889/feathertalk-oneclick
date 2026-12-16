@@ -59,7 +59,7 @@ def count_images(image_dir: Path) -> int:
     return sum(1 for name in os.listdir(image_dir) if name.endswith(".jpg"))
 
 
-def render_ranges(
+def render_ranges(  # noqa: C901
     dataset: Path,
     features: np.ndarray,
     checkpoint: Path,
@@ -68,6 +68,7 @@ def render_ranges(
     out_mp4: Path,
     gate: bool,
     lookahead: bool,
+    dump_dir: Path | None = None,
 ) -> list[dict]:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     image_dir = dataset / "full_body_img"
@@ -149,6 +150,8 @@ def render_ranges(
             for start, stop in ranges:
                 for frame_index in range(start, stop):
                     image = infer_frame(frame_index)
+                    if dump_dir is not None:
+                        cv2.imwrite(str(dump_dir / f"{frame_index:06d}.jpg"), image)
                     encoder.stdin.write(image.tobytes())
                     manifest.append({"frame": frame_index, "on_index": on_index})
                     on_index += 1
@@ -214,6 +217,7 @@ def main() -> None:
     parser.add_argument("--lookahead", type=int, default=0)
     parser.add_argument("--tag", default="run")
     parser.add_argument("--video-c", default="")
+    parser.add_argument("--dump-dir", default="")
     args = parser.parse_args()
 
     if args.gate:
@@ -232,6 +236,9 @@ def main() -> None:
     else:
         ranges = [(1100, 1112)]
     out_dir = Path(args.out_dir)
+    dump_dir = Path(args.dump_dir) if args.dump_dir else None
+    if dump_dir is not None:
+        dump_dir.mkdir(parents=True, exist_ok=True)
     out_mp4 = out_dir / f"{args.tag}.mp4"
     log(f"ranges={len(ranges)} frames={sum(b - a for a, b in ranges)} gate={args.gate}")
     manifest = render_ranges(
@@ -243,6 +250,7 @@ def main() -> None:
         out_mp4,
         gate=bool(args.gate),
         lookahead=bool(args.lookahead),
+        dump_dir=dump_dir,
     )
     payload = {"tag": args.tag, "gate": args.gate, "lookahead": args.lookahead, "frames": manifest}
     if args.mode == "pixel" and args.video_c:
