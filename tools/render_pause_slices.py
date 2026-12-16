@@ -20,11 +20,14 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 os.environ.setdefault("FEATHERTALK_DIR", r"D:\AI_Experiments\FeatherTalk")
 os.environ.setdefault("FT_EXTREME_B", "1")
-sys.path.insert(0, str(ROOT))
-sys.path.insert(0, str(ROOT / "vendor"))
 ft_dir = os.environ["FEATHERTALK_DIR"]
-if ft_dir not in sys.path:
-    sys.path.insert(0, ft_dir)
+# Repo root must stay ahead of FeatherTalk so mouth_paste is the one-click paster.
+for _path in (ft_dir, str(ROOT / "vendor"), str(ROOT)):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+    else:
+        sys.path.remove(_path)
+        sys.path.insert(0, _path)
 
 from face_utils import gather_audio_window, reshape_audio_feat  # noqa: E402
 from inference_mouth_only import FramePicker, _find_ffmpeg, load_model, prepare_model_input  # noqa: E402
