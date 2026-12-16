@@ -1,0 +1,973 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FeatherTalk 一鍵量產管線</title>
+  <style>
+    :root { --bg:#0f172a; --card:#1e293b; --line:#334155; --txt:#f1f5f9; --muted:#94a3b8; --pri:#3b82f6; --ok:#22c55e; --warn:#f59e0b; --err:#ef4444; }
+    * { box-sizing:border-box; }
+    body { margin:0; font-family:"Microsoft JhengHei","PingFang TC",sans-serif; background:var(--bg); color:var(--txt); padding:24px; }
+    .wrap { max-width:1220px; margin:0 auto; }
+    h1 { margin:0 0 8px; font-size:24px; }
+    .sub { color:var(--muted); margin-bottom:12px; font-size:14px; line-height:1.55; }
+    .rules-bar { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:12px; }
+    .pill { background:#0b1220; border:1px solid var(--line); padding:6px 12px; border-radius:999px; font-size:13px; color:#cbd5e1; }
+    .note { background:#0b1220; border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-bottom:20px; font-size:13px; color:#cbd5e1; line-height:1.55; }
+    .grid { display:grid; grid-template-columns:1fr 1fr; gap:20px; align-items:stretch; }
+    @media (max-width:960px){ .grid { grid-template-columns:1fr; } }
+    .card {
+      background:var(--card); border:1px solid var(--line); border-radius:12px; padding:18px 18px 16px;
+      height:100%; display:flex; flex-direction:column;
+    }
+    .card h2 { margin:0 0 10px; font-size:18px; letter-spacing:0.01em; }
+    .card-body { flex:1 1 auto; display:flex; flex-direction:column; gap:2px; }
+    .card-foot { margin-top:auto; padding-top:10px; }
+    .row2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; margin-top:6px; }
+    .row3 { display:grid; grid-template-columns:1fr 1fr 1fr; gap:10px; margin-top:6px; }
+    @media (max-width:1100px){
+      .row3 { grid-template-columns:1fr 1fr; }
+    }
+    @media (max-width:960px){
+      .row2, .row3 { grid-template-columns:1fr; }
+    }
+    .field { min-width:0; }
+    .field > label:first-child { margin-top:8px; }
+    .section-label {
+      display:block; font-size:12px; color:#94a3b8; margin:12px 0 6px; font-weight:600;
+      letter-spacing:0.04em; text-transform:none;
+    }
+    label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+    .hint { font-size:12px; color:#64748b; margin-top:4px; line-height:1.45; }
+    input[type=text], select {
+      width:100%; padding:9px 10px; border-radius:8px; border:1px solid var(--line);
+      background:#0f172a; color:var(--txt); font-size:14px;
+    }
+    .dropzone {
+      width:100%; min-height:58px; padding:12px; border-radius:8px; border:1px dashed #475569;
+      background:#0f172a; color:#94a3b8; font-size:12.5px; cursor:pointer; display:flex; align-items:center; justify-content:center;
+      text-align:center; line-height:1.35; transition:border-color .15s, background .15s;
+    }
+    .dropzone.compact { min-height:86px; }
+    .dropzone.dragover { border-color:var(--pri); background:#172554; color:#dbeafe; }
+    .dropzone.has-file { border-style:solid; border-color:#334155; color:#e2e8f0; }
+    .dropzone input[type=file] { display:none; }
+    .checkrow { display:flex; align-items:flex-start; gap:8px; margin-top:10px; font-size:13.5px; color:#e2e8f0; }
+    .checkrow input { width:auto; margin-top:3px; }
+    button { margin-top:12px; width:100%; padding:11px; border:none; border-radius:8px; background:var(--pri); color:#fff; font-size:15px; font-weight:600; cursor:pointer; }
+    button:disabled { opacity:.5; cursor:not-allowed; }
+    button.btn-primary-action { background:#dc2626; }
+    button.btn-primary-action:hover { background:#b91c1c; }
+    button.btn-secondary { width:auto; min-width:7.5em; white-space:nowrap; padding:8px 18px; background:#334155; font-size:14px; }
+    button.btn-secondary:hover { background:#475569; }
+    .status-box { margin-top:20px; background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; }
+    .log { background:#020617; border:1px solid var(--line); border-radius:8px; padding:12px; font-family:Consolas,monospace; font-size:13px; max-height:220px; overflow:auto; white-space:pre-wrap; }
+    .metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(170px,1fr)); gap:12px; margin:16px 0; }
+    .mcard { background:#0f172a; border:1px solid var(--line); border-radius:10px; padding:12px; }
+    .mcard .k { font-size:12px; color:var(--muted); }
+    .mcard .v { font-size:18px; font-weight:700; margin-top:4px; }
+    .ok { color:var(--ok); } .warn { color:var(--warn); } .err { color:var(--err); }
+    video { width:100%; max-height:460px; border-radius:10px; background:#000; margin-top:12px; }
+    .actions { display:flex; gap:12px; margin-top:12px; flex-wrap:wrap; }
+    .actions a {
+      color:#93c5fd; text-decoration:none; border:1px solid var(--line); padding:8px 14px; border-radius:8px; font-size:14px;
+    }
+    .seg { display:flex; gap:8px; margin-top:4px; flex-wrap:wrap; }
+    .seg label.opt {
+      display:flex; align-items:center; gap:6px; margin:0; padding:7px 10px; border:1px solid var(--line);
+      border-radius:8px; background:#0f172a; color:#e2e8f0; font-size:12.5px; cursor:pointer;
+    }
+    .seg label.opt input { width:auto; margin:0; }
+    .seg.equal > label.opt { flex:1 1 140px; justify-content:center; }
+    .pathbox { display:flex; gap:8px; align-items:center; margin-top:6px; }
+    .pathbox input { flex:1; }
+    .pathbox button { width:auto; margin:0; padding:10px 12px; background:#334155; font-size:13px; }
+    .qc-table { width:100%; border-collapse:collapse; margin-top:12px; font-size:13px; }
+    .qc-table th, .qc-table td { border:1px solid var(--line); padding:8px 10px; text-align:left; vertical-align:top; }
+    .qc-table th { background:#0b1220; color:#94a3b8; font-weight:600; }
+    .qc-table td.meaning { color:#94a3b8; font-size:12px; line-height:1.45; }
+    .badge { display:inline-block; padding:2px 8px; border-radius:999px; font-size:12px; font-weight:600; }
+    .badge.pass { background:#14532d; color:#86efac; }
+    .badge.warn { background:#78350f; color:#fcd34d; }
+    .badge.fail { background:#7f1d1d; color:#fca5a5; }
+    .badge.info { background:#1e293b; color:#cbd5e1; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <h1>FeatherTalk 一鍵管線</h1>
+  <div class="sub">
+    左邊<strong>生成成片 C</strong>（試產驗證／正式量產）；右邊<strong>訓練參數庫</strong>。
+    載體 A 可選：參數庫乾淨母片、原片現抹、自己上傳、或目錄集數。
+  </div>
+  <div class="rules-bar" id="rulesBar"></div>
+  <div class="note" id="helpNote">
+    <div><strong>載體 A 怎麼選（人話）：</strong></div>
+    <div style="margin-top:6px;">① <strong>參數庫乾淨母片</strong>＝已去標題／字幕，直接對嘴（試產首選）。</div>
+    <div>② <strong>參數庫原片現抹</strong>＝用未去字原片再跑一次去字（用來驗去字好不好）。</div>
+    <div>③ <strong>自己上傳</strong>＝量產常用；可丟現成半身片，或綠幕＋背景。</div>
+    <div>④ <strong>目錄集數</strong>＝下載該集後自動去字再對嘴。</div>
+    <div style="margin-top:8px;"><strong>資料：</strong>參數庫在 <code>teachers/</code>（5060 請放 D:）。匯出 ZIP 給同事用 Google Drive，不要推進 GitHub。</div>
+  </div>
+
+  <div class="grid">
+    <div class="card">
+      <div class="card-body">
+      <h2>1. 生成成片 C</h2>
+
+      <span class="section-label">這次要做什麼</span>
+      <div class="seg equal" id="modeSeg">
+        <label class="opt"><input type="radio" name="inferMode" value="trial" checked onchange="onInferModeChange()" /> 試產驗證</label>
+        <label class="opt"><input type="radio" name="inferMode" value="prod" onchange="onInferModeChange()" /> 正式量產</label>
+      </div>
+      <div class="hint" id="modeHint">試產：用參數庫乾淨母片＋短 B，先確認嘴型／臉穩不穩。</div>
+
+      <div class="row2">
+        <div class="field">
+          <label>老師</label>
+          <select id="teacherSelect"></select>
+          <div id="teacherInfo" class="hint"></div>
+          <button type="button" class="btn-secondary" style="margin-top:8px;width:100%;" onclick="bakeCleanCarrier()">烘焙乾淨母片（去標題／字幕入庫）</button>
+        </div>
+        <div class="field">
+          <label>參數庫版本</label>
+          <select id="versionSelect"></select>
+          <div class="hint">嘴型權重用哪一套。</div>
+        </div>
+      </div>
+
+      <span class="section-label">載體 A 從哪來</span>
+      <div class="seg" id="carrierSeg">
+        <label class="opt"><input type="radio" name="carrierSrc" value="library" checked onchange="onCarrierSrcChange()" /> 參數庫乾淨母片</label>
+        <label class="opt"><input type="radio" name="carrierSrc" value="library_raw" onchange="onCarrierSrcChange()" /> 參數庫原片現抹</label>
+        <label class="opt"><input type="radio" name="carrierSrc" value="upload" onchange="onCarrierSrcChange()" /> 自己上傳 A</label>
+        <label class="opt"><input type="radio" name="carrierSrc" value="catalog" onchange="onCarrierSrcChange()" /> 目錄集數</label>
+      </div>
+      <div class="hint" id="carrierSrcHint">用已去標題／字幕的母片，直接對嘴（不再重抹）。</div>
+
+      <div id="carrierUploadBlock" style="display:none;">
+        <span class="section-label" style="margin-top:4px;">上傳方式</span>
+        <div class="seg">
+          <label class="opt"><input type="radio" name="uploadKind" value="ready" checked onchange="onUploadKindChange()" /> 現成半身片</label>
+          <label class="opt"><input type="radio" name="uploadKind" value="greenscreen" onchange="onUploadKindChange()" /> 綠幕＋背景圖</label>
+        </div>
+        <div id="readyCarrierBlock">
+          <label>正面半身載體影片</label>
+          <div class="dropzone" id="dzCarrier" data-input="carrierVideo" data-accept="video/" data-placeholder="點擊或拖放影片">點擊或拖放影片</div>
+          <input type="file" id="carrierVideo" accept="video/*" />
+        </div>
+        <div id="greenscreenBlock" style="display:none;">
+          <div class="row2">
+            <div class="field">
+              <label>綠幕半身 A</label>
+              <div class="dropzone compact" id="dzGreen" data-input="greenscreenVideo" data-accept="video/" data-placeholder="拖放綠幕影片">拖放綠幕影片</div>
+              <input type="file" id="greenscreenVideo" accept="video/*" />
+            </div>
+            <div class="field">
+              <label>背景圖</label>
+              <div class="dropzone compact" id="dzBg" data-input="backgroundImage" data-accept="image/" data-placeholder="拖放背景圖">拖放背景圖</div>
+              <input type="file" id="backgroundImage" accept="image/*" />
+            </div>
+          </div>
+          <div class="hint">綠幕合成後是乾淨載體；本集標題／字幕在對嘴後再加。</div>
+        </div>
+      </div>
+      <div id="carrierCatalogBlock" style="display:none;">
+        <label>集數網址（可留空＝自動抓較新一集）</label>
+        <input type="text" id="carrierUrl" placeholder="留空自動選；或貼 Enlighten 集數網址" />
+      </div>
+      <div id="carrierLibraryHint" class="hint" style="display:none;"></div>
+
+      <div id="catalogCleanBlock">
+        <span class="section-label">去字／換書（依載體來源自動決定）</span>
+        <div class="hint" id="cleanForceHint" style="margin-top:6px;"></div>
+        <input type="hidden" id="cleanOverlays" value="0" />
+        <div class="row2" style="margin-top:8px;">
+          <div class="field">
+            <label>本集書封面圖（選填）</label>
+            <div class="dropzone compact" id="dzBook" data-input="bookImage" data-accept="image/" data-placeholder="拖放書名／封面圖">拖放書名／封面圖</div>
+            <input type="file" id="bookImage" accept="image/*" />
+          </div>
+          <div class="field">
+            <div class="checkrow" style="margin-top:28px;">
+              <input type="checkbox" id="noBook" onchange="onNoBookChange()" />
+              <div>
+                <div>不要書</div>
+                <div class="hint">書的位置改填成桌面木紋。</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="titlesBlock">
+        <span class="section-label">本集字卡（對嘴完成後才加到成片畫面；可打字或貼圖）</span>
+        <div class="hint">綠幕／乾淨載體上都還沒有字；這裡填的是「這一集音頻」對應的標題，效果比照原集數 A。</div>
+        <div class="row2">
+          <div class="field">
+            <label>左主標題（直書）</label>
+            <input type="text" id="titleLeftMain" placeholder="例如：三乘菩提之法華經講義（四）" />
+            <div class="dropzone compact" id="dzTitleMain" data-input="titleLeftMainImage" data-accept="image/" data-placeholder="或拖放主標題圖">或拖放主標題圖</div>
+            <input type="file" id="titleLeftMainImage" accept="image/*" />
+          </div>
+          <div class="field">
+            <label>左副標題（直書）</label>
+            <input type="text" id="titleLeftSub" placeholder="例如：第三個七寶塔從地湧出的因緣" />
+            <div class="dropzone compact" id="dzTitleSub" data-input="titleLeftSubImage" data-accept="image/" data-placeholder="或拖放副標題圖">或拖放副標題圖</div>
+            <input type="file" id="titleLeftSubImage" accept="image/*" />
+          </div>
+        </div>
+        <div class="row2" style="margin-top:8px;">
+          <div class="field">
+            <label>右定時標題</label>
+            <input type="text" id="titleRight" placeholder="右側會定時出現的標題" />
+            <div class="dropzone compact" id="dzTitleRight" data-input="titleRightImage" data-accept="image/" data-placeholder="或拖放右標題圖">或拖放右標題圖</div>
+            <input type="file" id="titleRightImage" accept="image/*" />
+          </div>
+          <div class="field">
+            <label>右標時段與節奏</label>
+            <div class="row2">
+              <div class="field">
+                <input type="number" id="titleRightStart" value="0" min="0" step="0.1" placeholder="開始秒" />
+                <div class="hint">從第幾秒開始可出現</div>
+              </div>
+              <div class="field">
+                <input type="number" id="titleRightEnd" value="" min="0" step="0.1" placeholder="結束秒（可空）" />
+                <div class="hint">到第幾秒為止（空＝片尾）</div>
+              </div>
+            </div>
+            <div class="row2" style="margin-top:6px;">
+              <div class="field">
+                <input type="number" id="titleRightInterval" value="0" min="0" step="0.5" placeholder="每隔幾秒" />
+                <div class="hint">每隔幾秒出現一次（0＝時段內一直顯示）</div>
+              </div>
+              <div class="field">
+                <input type="number" id="titleRightShow" value="3" min="0.2" step="0.5" placeholder="每次顯示秒" />
+                <div class="hint">每次顯示幾秒</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="row2">
+        <div class="field">
+          <label>音訊 B（必填）</label>
+          <div class="dropzone compact" id="dzBAudio" data-input="bAudio" data-accept="audio/,video/" data-placeholder="拖放音訊／含聲音影片">拖放音訊／含聲音影片</div>
+          <input type="file" id="bAudio" accept="audio/*,video/*" />
+          <div class="hint">模型只讀聲音。</div>
+        </div>
+        <div class="field">
+          <label>B 畫面（選填，做 C/B 對照）</label>
+          <div class="dropzone compact" id="dzBRef" data-input="bRefVideo" data-accept="video/" data-placeholder="拖放對照影片">拖放對照影片</div>
+          <input type="file" id="bRefVideo" accept="video/*" />
+          <div class="hint">有則出 C_vs_B；試產另出 C_vs_A。</div>
+        </div>
+      </div>
+
+      <span class="section-label">B 的逐字稿／字幕檔（選填，可多勾）</span>
+      <div class="dropzone compact" id="dzTranscript" data-input="transcriptFile" data-accept=".srt,.vtt,.txt,text/" data-placeholder="拖放 .srt／.vtt／.txt（跟這次音訊 B 對應的文稿）">拖放 .srt／.vtt／.txt（跟這次音訊 B 對應的文稿）</div>
+      <input type="file" id="transcriptFile" accept=".srt,.vtt,.txt,text/plain" />
+      <div class="row3" style="margin-top:8px;">
+        <div class="checkrow">
+          <input type="checkbox" id="trBurn" />
+          <div>
+            <div>做成片字幕</div>
+            <div class="hint">把文稿印在成片畫面下方（像電視字幕）</div>
+          </div>
+        </div>
+        <div class="checkrow">
+          <input type="checkbox" id="trTiming" />
+          <div>
+            <div>留給對嘴對時</div>
+            <div class="hint">有時間軸會存成對照表，之後可幫嘴型對齊（進階）</div>
+          </div>
+        </div>
+        <div class="checkrow">
+          <input type="checkbox" id="trArchive" checked />
+          <div>
+            <div>只一併存檔</div>
+            <div class="hint">跟成片放同一資料夾，方便之後再用</div>
+          </div>
+        </div>
+      </div>
+      <div class="checkrow" style="margin-top:10px;">
+        <input type="checkbox" id="transplantBOverlays" />
+        <div>
+          <div>移植 B 畫面字幕／字卡到 C</div>
+          <div class="hint">對嘴完成後，把 B 的標題與底部字幕貼上成片（需提供 B 畫面）</div>
+        </div>
+      </div>
+
+      <span class="section-label">前後綴（選填；上傳幾個就依序接上）</span>
+      <div class="hint">片頭→開場白→本體 C→結尾語→片尾；段間交叉淡化，避免硬切。</div>
+      <div class="row2" style="margin-top:8px;">
+        <div class="field">
+          <label>片頭</label>
+          <div class="dropzone compact" id="dzBeIntro" data-input="bookendIntro" data-accept="video/" data-placeholder="拖放片頭">拖放片頭</div>
+          <input type="file" id="bookendIntro" accept="video/*" />
+        </div>
+        <div class="field">
+          <label>開場白</label>
+          <div class="dropzone compact" id="dzBeOpening" data-input="bookendOpening" data-accept="video/" data-placeholder="拖放開場白">拖放開場白</div>
+          <input type="file" id="bookendOpening" accept="video/*" />
+        </div>
+      </div>
+      <div class="row2" style="margin-top:8px;">
+        <div class="field">
+          <label>結尾語</label>
+          <div class="dropzone compact" id="dzBeClosing" data-input="bookendClosing" data-accept="video/" data-placeholder="拖放結尾語">拖放結尾語</div>
+          <input type="file" id="bookendClosing" accept="video/*" />
+        </div>
+        <div class="field">
+          <label>片尾</label>
+          <div class="dropzone compact" id="dzBeOutro" data-input="bookendOutro" data-accept="video/" data-placeholder="拖放片尾">拖放片尾</div>
+          <input type="file" id="bookendOutro" accept="video/*" />
+        </div>
+      </div>
+      <div class="field" style="margin-top:8px; max-width:220px;">
+        <label>段間淡化秒數</label>
+        <input type="number" id="bookendXfade" value="0.8" min="0.1" max="3" step="0.1" />
+      </div>
+
+      <span class="section-label">輸出倉庫</span>
+      <div class="pathbox">
+        <input type="text" id="deliveryRoot" placeholder="載入中…" />
+        <button type="button" class="btn-secondary" style="margin-top:0;" onclick="saveDeliveryRoot()">儲存</button>
+      </div>
+      <div class="hint" id="deliveryHint">預設在程式目錄 delivery/；可改到空間較大的槽位。</div>
+      <div class="hint" id="deliverySuggest"></div>
+
+      <span class="section-label">參數庫打包給同事（建議丟 Google Drive）</span>
+      <div class="row2">
+        <div class="field">
+          <label>匯出目前選取的老師</label>
+          <div class="checkrow" style="margin-top:6px;">
+            <input type="checkbox" id="exportIncludeTrain" checked />
+            <div><div>含訓練片 A_train</div><div class="hint">較完整；檔會較大</div></div>
+          </div>
+          <button type="button" class="btn-secondary" style="margin-top:8px;width:100%;" onclick="exportLibrary()">匯出參數庫 ZIP</button>
+        </div>
+        <div class="field">
+          <label>匯入同事的參數庫 ZIP</label>
+          <div class="dropzone compact" id="dzImportLib" data-input="importZip" data-accept=".zip,application/zip" data-placeholder="拖放參數庫 ZIP">拖放參數庫 ZIP</div>
+          <input type="file" id="importZip" accept=".zip,application/zip" />
+          <div class="checkrow" style="margin-top:6px;">
+            <input type="checkbox" id="importOverwrite" />
+            <div><div>若同名已存在則覆蓋</div></div>
+          </div>
+          <button type="button" class="btn-secondary" style="margin-top:8px;width:100%;" onclick="importLibrary()">開始匯入</button>
+        </div>
+      </div>
+      <div class="hint" id="teachersPathHint"></div>
+      </div>
+      <div class="card-foot">
+      <button id="btnInfer" class="btn-primary-action" onclick="startInfer()" style="margin-top:0;">開始生成成片 C（1080p 25格）</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-body">
+      <h2>2. 建立／追加參數庫（訓練）</h2>
+      <p class="hint" style="margin:4px 0 0;line-height:1.5;">
+        <strong>最簡用法：</strong>填對「老師名稱」就能開訓；網址與上傳皆選填。
+      </p>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:10px;">
+        <button id="btnCrawl" class="btn-secondary" style="margin-top:0;" onclick="crawlEnlighten()">更新清單</button>
+        <span id="catalogInfo" class="hint">載入中…</span>
+      </div>
+
+      <div class="row2">
+        <div class="field">
+          <label>從清單選老師</label>
+          <select id="enlightenSelect" onchange="onSelectEnlightenTeacher()">
+            <option value="">-- 可不選，直接打名字 --</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>老師名稱（必填）</label>
+          <input type="text" id="tName" placeholder="例如：正明 或 正明老師" />
+          <div class="hint">對得上目錄即可開訓。</div>
+        </div>
+      </div>
+
+      <label>選填：指定某一集網址</label>
+      <input type="text" id="tUrl" placeholder="通常留空；要指定某一集再貼網址" />
+
+      <label>選填：自己上傳訓練片 A</label>
+      <div class="dropzone" id="dzTrainA" data-input="tFile" data-accept="video/" data-placeholder="拖放訓練片（建議 180–300 秒）">拖放訓練片（建議 180–300 秒）</div>
+      <input type="file" id="tFile" accept="video/*" />
+
+      <div class="row3">
+        <div class="checkrow" style="margin-top:12px;">
+          <input type="checkbox" id="forceRebuild" />
+          <div>
+            <div>強制重建參數庫</div>
+            <div class="hint">不覆蓋舊庫</div>
+          </div>
+        </div>
+        <div class="checkrow" style="margin-top:12px;">
+          <input type="checkbox" id="allowOld" />
+          <div>
+            <div>允許舊片／低畫質</div>
+            <div class="hint">知情仍要練</div>
+          </div>
+        </div>
+        <div class="checkrow" style="margin-top:12px;">
+          <input type="checkbox" id="setActive" checked />
+          <div>
+            <div>完成後設為使用中</div>
+            <div class="hint">之後預設這套</div>
+          </div>
+        </div>
+      </div>
+
+      </div>
+      <div class="card-foot">
+      <div class="hint" style="margin:0 0 8px;">有上傳 A → 用你的片；沒上傳 → 依老師名稱自動取片。</div>
+      <button id="btnCreate" class="btn-primary-action" onclick="startCreateTeacher()" style="margin-top:0;">開始訓練參數庫</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="status-box" id="statusBox" style="display:none;">
+    <h2 id="jobTitle">任務進度</h2>
+    <div class="log" id="jobLog"></div>
+    <div id="resultArea" style="display:none;">
+      <div class="metrics" id="metricsGrid"></div>
+      <h2 style="margin:18px 0 0;font-size:16px;">品管計分卡（每次生成 C 都會顯示並歸檔）</h2>
+      <div class="hint" style="margin-top:6px;">分數協助篩選；最終仍以人眼看嘴型／牙齒／貼合為準。</div>
+      <div style="overflow:auto;">
+        <table class="qc-table" id="qcTable">
+          <thead><tr><th>項目</th><th>數值</th><th>狀態</th><th>門檻</th><th>意義</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <pre class="log" id="reportText"></pre>
+      <div class="actions" id="resultLinks"></div>
+      <video id="resultVideo" controls></video>
+    </div>
+  </div>
+</div>
+
+<script>
+let teachers = [];
+let pollTimer = null;
+const TRAIN_SEC = 180;
+
+async function init() {
+  const r = await fetch('/api/rules').then(x => x.json());
+  document.getElementById('rulesBar').innerHTML = [
+    `成片：${r.resolution} ${r.fps}格，音訊 ${r.output_audio_sr || 44100}Hz`,
+    `訓練片建議 ${r.a_train_recommended_sec}–${r.a_train_max_sec} 秒（最低 ${r.a_train_min_sec} 秒）`,
+    `取片偏好：較新系列（參考門檻 ${r.a_min_series || 'a20'}；若這位老師沒有更新系列，會改用其現有最新集並警示）`,
+    `畫質門檻：套在「這次拿來訓練的那條 A」（目錄下載或自己上傳都算）；過糊／過淡會拒，可勾「允許舊片」仍練`,
+    `音畫對齊檢查：嘴型開合要跟聲音起伏對得上（對不齊就換集，避免練歪）`,
+    `參數庫不進 GitHub：權重／影片留本機 teachers/`
+  ].map(s => `<span class="pill">${s}</span>`).join('');
+  setupDropzones();
+  onInferModeChange();
+  onCarrierSrcChange();
+  onUploadKindChange();
+  onNoBookChange();
+  if (r.teachers_dir) {
+    const warn = r.data_on_system_drive
+      ? '注意：目前參數庫在 C:，空間容易不夠；5060 請改放到 D:。'
+      : '參數庫路徑正常（非系統槽）。';
+    document.getElementById('teachersPathHint').textContent =
+      `本機參數庫：${r.teachers_dir}。${warn} 匯出檔在 ${r.exports_dir || 'exports/'}，可上傳 Google Drive 分享。`;
+  }
+  await refreshDelivery();
+  await refreshTeachers();
+  await refreshEnlightenCatalog();
+}
+
+function selectedRadio(name) {
+  const el = document.querySelector(`input[name="${name}"]:checked`);
+  return el ? el.value : '';
+}
+
+function onInferModeChange() {
+  const mode = selectedRadio('inferMode');
+  const hint = document.getElementById('modeHint');
+  if (mode === 'trial') {
+    hint.textContent = '試產驗證：建議用「參數庫乾淨母片」＋短 B；會產出對照片方便人眼看。';
+    const lib = document.querySelector('input[name="carrierSrc"][value="library"]');
+    if (lib) lib.checked = true;
+  } else {
+    hint.textContent = '正式量產：建議「自己上傳 A」＋外部音訊 B；成片進 prod 倉庫。';
+    const up = document.querySelector('input[name="carrierSrc"][value="upload"]');
+    if (up) up.checked = true;
+  }
+  onCarrierSrcChange();
+}
+
+function onUploadKindChange() {
+  const kind = selectedRadio('uploadKind') || 'ready';
+  document.getElementById('readyCarrierBlock').style.display = kind === 'ready' ? 'block' : 'none';
+  document.getElementById('greenscreenBlock').style.display = kind === 'greenscreen' ? 'block' : 'none';
+  syncCleanBookBlock();
+}
+
+function onNoBookChange() {
+  const no = document.getElementById('noBook').checked;
+  const dz = document.getElementById('dzBook');
+  const inp = document.getElementById('bookImage');
+  if (no) {
+    inp.value = '';
+    dz.classList.remove('has-file');
+    dz.textContent = dz.dataset.placeholder || '拖放書名／封面圖';
+    dz.style.opacity = '0.4';
+    dz.style.pointerEvents = 'none';
+  } else {
+    dz.style.opacity = '1';
+    dz.style.pointerEvents = '';
+  }
+}
+
+function syncCleanBookBlock() {
+  const src = selectedRadio('carrierSrc');
+  const kind = selectedRadio('uploadKind') || 'ready';
+  const cleanBlk = document.getElementById('catalogCleanBlock');
+  const hint = document.getElementById('cleanForceHint');
+  const srcHint = document.getElementById('carrierSrcHint');
+  const libHint = document.getElementById('carrierLibraryHint');
+
+  if (src === 'greenscreen' || (src === 'upload' && kind === 'greenscreen')) {
+    cleanBlk.style.display = 'none';
+    document.getElementById('cleanOverlays').value = '0';
+    srcHint.textContent = '綠幕合成後本身無字卡，直接對嘴。';
+    return;
+  }
+
+  cleanBlk.style.display = 'block';
+  if (src === 'library') {
+    document.getElementById('cleanOverlays').value = '0';
+    srcHint.textContent = '用已去標題／字幕的母片，直接對嘴（不再重抹）。';
+    hint.textContent = '乾淨母片：不去字。下方可選換書／不要書；本集標題在對嘴後再加。';
+    const t = teachers.find(x => x.id === document.getElementById('teacherSelect').value);
+    libHint.style.display = 'block';
+    libHint.textContent = t && t.has_clean_carrier
+      ? `此老師乾淨母片：已就緒（${t.carrier_clean_status || 'READY'}）。`
+      : '此老師尚未烘焙乾淨母片；送出後會臨時去字。建議先跑 bake_clean_carrier。';
+  } else if (src === 'library_raw') {
+    document.getElementById('cleanOverlays').value = '1';
+    srcHint.textContent = '用參數庫原片（有字）再跑去字，用來驗收去字好不好。';
+    hint.textContent = '原片現抹：強制去標題／字幕後再對嘴。';
+    libHint.style.display = 'block';
+    const t = teachers.find(x => x.id === document.getElementById('teacherSelect').value);
+    libHint.textContent = t && t.has_raw_carrier
+      ? '原片 RAW 已就緒。'
+      : '找不到 RAW 時會改用目前 a_carrier 再抹。';
+  } else if (src === 'catalog') {
+    document.getElementById('cleanOverlays').value = '1';
+    srcHint.textContent = '下載集數後自動去標題／字幕，再對嘴。';
+    hint.textContent = '目錄集數：強制去字，還原背景與袍。';
+    libHint.style.display = 'none';
+  } else {
+    document.getElementById('cleanOverlays').value = '0';
+    srcHint.textContent = '用你上傳的片當載體（預設不再去字；請上傳乾淨畫面）。';
+    hint.textContent = '自己上傳：預設不去字。若片子仍有舊字卡，請改選「原片現抹」或先自行清乾淨。';
+    libHint.style.display = 'none';
+  }
+}
+
+function onCarrierSrcChange() {
+  const src = selectedRadio('carrierSrc');
+  document.getElementById('carrierUploadBlock').style.display = src === 'upload' ? 'block' : 'none';
+  document.getElementById('carrierCatalogBlock').style.display = src === 'catalog' ? 'block' : 'none';
+  if (src === 'upload') onUploadKindChange();
+  else syncCleanBookBlock();
+}
+
+async function refreshDelivery() {
+  try {
+    const d = await fetch('/api/settings/delivery').then(x => x.json());
+    document.getElementById('deliveryRoot').value = d.delivery_root || '';
+    document.getElementById('deliveryHint').textContent =
+      `目前倉庫：${d.delivery_root}（試產→trial／量產→prod）。可用環境變數 FT_DELIVERY_ROOT 覆寫。`;
+    const sug = (d.suggestions || []).slice(0, 4).map(s =>
+      `${s.suggested_path}（剩餘約 ${s.free_gb} GB）`
+    ).join(' ｜ ');
+    document.getElementById('deliverySuggest').textContent = sug ? `空間參考：${sug}` : '';
+  } catch (e) {
+    document.getElementById('deliveryHint').textContent = '讀取倉庫設定失敗：' + e;
+  }
+}
+
+async function saveDeliveryRoot() {
+  const path = document.getElementById('deliveryRoot').value.trim();
+  if (!path) return alert('請填倉庫路徑');
+  const fd = new FormData();
+  fd.append('path', path);
+  const res = await fetch('/api/settings/delivery', { method:'POST', body:fd }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  alert('已儲存倉庫路徑：' + res.delivery_root);
+  await refreshDelivery();
+}
+
+function setupDropzones() {
+  document.querySelectorAll('.dropzone').forEach(dz => {
+    const input = document.getElementById(dz.dataset.input);
+    if (!input) return;
+    const acceptPrefix = (dz.dataset.accept || '').split(',').filter(Boolean);
+    const refresh = () => {
+      const f = input.files && input.files[0];
+      if (f) {
+        dz.classList.add('has-file');
+        dz.textContent = `已選：${f.name}`;
+      } else {
+        dz.classList.remove('has-file');
+        dz.textContent = dz.dataset.placeholder || '點擊或拖放檔案到這裡';
+      }
+    };
+    dz.dataset.placeholder = dz.textContent;
+    dz.addEventListener('click', () => input.click());
+    input.addEventListener('change', refresh);
+    ;['dragenter','dragover'].forEach(ev => dz.addEventListener(ev, e => {
+      e.preventDefault(); e.stopPropagation(); dz.classList.add('dragover');
+    }));
+    ;['dragleave','drop'].forEach(ev => dz.addEventListener(ev, e => {
+      e.preventDefault(); e.stopPropagation(); dz.classList.remove('dragover');
+    }));
+    dz.addEventListener('drop', e => {
+      const files = e.dataTransfer && e.dataTransfer.files;
+      if (!files || !files.length) return;
+      const f = files[0];
+      if (acceptPrefix.length && !acceptPrefix.some(p =>
+        (f.type || '').startsWith(p) ||
+        p === 'application/zip' && /\.zip$/i.test(f.name) ||
+        p === '.zip' && /\.zip$/i.test(f.name) ||
+        (p==='video/' && /\.(mp4|mov|mkv|webm)$/i.test(f.name)) ||
+        (p==='audio/' && /\.(wav|mp3|m4a|aac)$/i.test(f.name))
+      )) {
+        if (!/\.(mp4|mov|mkv|webm|wav|mp3|m4a|aac|zip)$/i.test(f.name)) {
+          alert('檔案類型不符合此欄位');
+          return;
+        }
+      }
+      const dt = new DataTransfer();
+      dt.items.add(f);
+      input.files = dt.files;
+      refresh();
+    });
+  });
+}
+
+async function refreshEnlightenCatalog() {
+  const c = await fetch('/api/enlighten/catalog').then(x => x.json());
+  const info = document.getElementById('catalogInfo');
+  const sel = document.getElementById('enlightenSelect');
+  const list = c.teachers || [];
+  if (!list.length) {
+    info.textContent = '尚未建立清單，請先更新。';
+    sel.innerHTML = '<option value="">-- 尚未更新 --</option>';
+    return;
+  }
+  info.textContent = `清單：${c.teacher_count} 位老師、共 ${c.episode_count} 集（${c.updated_at}）。數字是跨系列加總。`;
+  sel.innerHTML = '<option value="">-- 請選擇 --</option>' +
+    list.map(t => `<option value="${t.name}">${t.name}（目錄共 ${t.episode_count} 集｜最新系列 ${t.latest_series}）</option>`).join('');
+}
+
+async function crawlEnlighten() {
+  const btn = document.getElementById('btnCrawl');
+  const info = document.getElementById('catalogInfo');
+  btn.disabled = true;
+  info.textContent = '更新中…';
+  try {
+    await fetch('/api/enlighten/crawl', { method: 'POST' }).then(x => x.json());
+    await refreshEnlightenCatalog();
+  } catch (e) {
+    info.textContent = '更新失敗：' + e;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+function onSelectEnlightenTeacher() {
+  const val = document.getElementById('enlightenSelect').value;
+  if (val) document.getElementById('tName').value = val;
+}
+
+async function refreshTeachers() {
+  const d = await fetch('/api/teachers').then(x => x.json());
+  teachers = d.teachers || [];
+  const sel = document.getElementById('teacherSelect');
+  sel.innerHTML = teachers.map(t => {
+    const ver = t.active_version ? `｜預設 ${t.active_version}` : '';
+    return `<option value="${t.id}">${t.name}（${t.status}${ver}）</option>`;
+  }).join('') || '<option value="">尚無參數庫</option>';
+  sel.onchange = () => { showTeacherInfo(); refreshVersions(); };
+  showTeacherInfo();
+  await refreshVersions();
+}
+
+function showTeacherInfo() {
+  const id = document.getElementById('teacherSelect').value;
+  const t = teachers.find(x => x.id === id);
+  if (!t) {
+    document.getElementById('teacherInfo').textContent = '尚無老師參數庫';
+    return;
+  }
+  const clean = t.has_clean_carrier ? '乾淨母片✓' : '乾淨母片尚無';
+  document.getElementById('teacherInfo').textContent =
+    `狀態：${t.status}｜${clean}｜預設庫：${t.active_version || '單套'}｜建立：${t.created_at || '-'}`;
+  syncCleanBookBlock();
+}
+
+async function refreshVersions() {
+  const tid = document.getElementById('teacherSelect').value;
+  const sel = document.getElementById('versionSelect');
+  if (!tid) {
+    sel.innerHTML = '<option value="">--</option>';
+    return;
+  }
+  try {
+    const d = await fetch(`/api/teachers/${encodeURIComponent(tid)}/versions`).then(x => x.json());
+    const vers = d.versions || [];
+    if (!vers.length) {
+      sel.innerHTML = `<option value="">目前只有一套參數庫</option>`;
+      return;
+    }
+    sel.innerHTML = vers.map(v => {
+      const mark = v.id === d.active_version ? '（預設） ' : '';
+      const old = v.age?.is_old ? '｜偏舊／畫質警示' : '';
+      const when = v.created_at ? `｜${v.created_at}` : '';
+      return `<option value="${v.id}" ${v.id === d.active_version ? 'selected' : ''}>${mark}${v.id}${when}｜${v.status || '-'}${old}</option>`;
+    }).join('');
+  } catch (e) {
+    sel.innerHTML = `<option value="">讀取失敗</option>`;
+  }
+}
+
+async function bakeCleanCarrier() {
+  const tid = document.getElementById('teacherSelect').value;
+  if (!tid) return alert('請先選老師');
+  const t = teachers.find(x => x.id === tid);
+  const force = t && t.has_clean_carrier
+    ? (confirm('已有乾淨母片。要強制重做嗎？') ? '1' : '')
+    : '0';
+  if (t && t.has_clean_carrier && force !== '1') return;
+  const fd = new FormData();
+  fd.append('force', force || '0');
+  const res = await fetch(`/api/teachers/${encodeURIComponent(tid)}/bake_clean_carrier`, {
+    method: 'POST', body: fd
+  }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  watchJob(res.job_id, '烘焙乾淨母片');
+}
+
+async function startCreateTeacher() {
+  const name = document.getElementById('tName').value.trim();
+  if (!name) return alert('請先填「老師名稱」（例如：正明 或 正明老師）。其他欄位可留空，系統會自動從目錄取片訓練。');
+  const fd = new FormData();
+  fd.append('name', name);
+  fd.append('page_url', document.getElementById('tUrl').value);
+  fd.append('target_train_sec', String(TRAIN_SEC));
+  fd.append('force_rebuild', document.getElementById('forceRebuild').checked ? '1' : '0');
+  fd.append('allow_old', document.getElementById('allowOld').checked ? '1' : '0');
+  fd.append('set_active', document.getElementById('setActive').checked ? '1' : '0');
+  const f = document.getElementById('tFile').files[0];
+  if (f) fd.append('a_video', f);
+  const res = await fetch('/api/teachers/create', { method:'POST', body:fd }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  watchJob(res.job_id, '建立／追加參數庫');
+}
+
+async function startInfer() {
+  const tid = document.getElementById('teacherSelect').value;
+  const bf = document.getElementById('bAudio').files[0];
+  const mode = selectedRadio('inferMode') || 'prod';
+  let carrierSrc = selectedRadio('carrierSrc') || 'upload';
+  const uploadKind = selectedRadio('uploadKind') || 'ready';
+  if (!tid) return alert('請先選擇老師');
+  if (!bf) return alert('請提供音訊 B（可拖放）');
+  if (carrierSrc === 'upload') {
+    if (uploadKind === 'greenscreen') {
+      if (!document.getElementById('greenscreenVideo').files[0] || !document.getElementById('backgroundImage').files[0]) {
+        return alert('綠幕模式請同時提供：綠幕半身影片＋背景圖。');
+      }
+      carrierSrc = 'greenscreen';
+    } else if (!document.getElementById('carrierVideo').files[0]) {
+      return alert('你選了「自己上傳 A」，請上傳影片；或改選參數庫乾淨母片／原片現抹／目錄集數。');
+    }
+  }
+  if (carrierSrc === 'library') {
+    const t = teachers.find(x => x.id === tid);
+    if (t && !t.has_clean_carrier) {
+      if (!confirm('此老師還沒有乾淨母片，送出後會臨時去字（較慢）。仍要繼續？\n（也可改選「原片現抹」或先烘焙乾淨母片）')) return;
+    }
+  }
+  const fd = new FormData();
+  fd.append('teacher_id', tid);
+  fd.append('b_audio', bf);
+  fd.append('mode', mode);
+  fd.append('carrier_source', carrierSrc);
+  const vid = document.getElementById('versionSelect').value;
+  if (vid) fd.append('library_version', vid);
+  const carrier = document.getElementById('carrierVideo').files[0];
+  if (carrier) fd.append('carrier_video', carrier);
+  const gs = document.getElementById('greenscreenVideo').files[0];
+  if (gs) fd.append('greenscreen_video', gs);
+  const bg = document.getElementById('backgroundImage').files[0];
+  if (bg) fd.append('background_image', bg);
+  const curl = document.getElementById('carrierUrl').value.trim();
+  if (curl) fd.append('carrier_page_url', curl);
+  const ref = document.getElementById('bRefVideo').files[0];
+  if (ref) fd.append('b_ref_video', ref);
+
+  fd.append('clean_overlays', document.getElementById('cleanOverlays').value === '1' ? '1' : '0');
+  fd.append('no_book', document.getElementById('noBook').checked ? '1' : '0');
+  const book = document.getElementById('bookImage').files[0];
+  if (book && !document.getElementById('noBook').checked) fd.append('book_image', book);
+
+  fd.append('title_left_main', document.getElementById('titleLeftMain').value.trim());
+  fd.append('title_left_sub', document.getElementById('titleLeftSub').value.trim());
+  fd.append('title_right', document.getElementById('titleRight').value.trim());
+  fd.append('title_right_start_sec', document.getElementById('titleRightStart').value || '0');
+  fd.append('title_right_end_sec', document.getElementById('titleRightEnd').value || '');
+  fd.append('title_right_interval_sec', document.getElementById('titleRightInterval').value || '0');
+  fd.append('title_right_show_sec', document.getElementById('titleRightShow').value || '3');
+  const tmi = document.getElementById('titleLeftMainImage').files[0];
+  if (tmi) fd.append('title_left_main_image', tmi);
+  const tsi = document.getElementById('titleLeftSubImage').files[0];
+  if (tsi) fd.append('title_left_sub_image', tsi);
+  const tri = document.getElementById('titleRightImage').files[0];
+  if (tri) fd.append('title_right_image', tri);
+
+  const tr = document.getElementById('transcriptFile').files[0];
+  if (tr) fd.append('transcript_file', tr);
+  fd.append('transcript_burn', document.getElementById('trBurn').checked ? '1' : '0');
+  fd.append('transcript_help_timing', document.getElementById('trTiming').checked ? '1' : '0');
+  fd.append('transcript_archive', document.getElementById('trArchive').checked ? '1' : '0');
+  fd.append('transplant_b_overlays', document.getElementById('transplantBOverlays').checked ? '1' : '0');
+
+  const beIntro = document.getElementById('bookendIntro').files[0];
+  if (beIntro) fd.append('bookend_intro', beIntro);
+  const beOpening = document.getElementById('bookendOpening').files[0];
+  if (beOpening) fd.append('bookend_opening', beOpening);
+  const beClosing = document.getElementById('bookendClosing').files[0];
+  if (beClosing) fd.append('bookend_closing', beClosing);
+  const beOutro = document.getElementById('bookendOutro').files[0];
+  if (beOutro) fd.append('bookend_outro', beOutro);
+  fd.append('bookend_xfade_sec', document.getElementById('bookendXfade').value || '0.8');
+
+  const res = await fetch('/api/jobs/infer', { method:'POST', body:fd }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  watchJob(res.job_id, mode === 'trial' ? '試產驗證 C' : '正式量產 C');
+}
+
+function watchJob(jid, label) {
+  document.getElementById('statusBox').style.display = 'block';
+  document.getElementById('resultArea').style.display = 'none';
+  document.getElementById('jobTitle').textContent = `${label}（任務 ${jid}）`;
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = setInterval(async () => {
+    const j = await fetch(`/api/jobs/${jid}`).then(x => x.json());
+    document.getElementById('jobLog').textContent = (j.logs || []).join('\n');
+    if (j.status === 'DONE') {
+      clearInterval(pollTimer);
+      await refreshTeachers();
+      if (j.type === 'infer' && j.result) renderResult(jid, j.result);
+      if (j.type === 'export_library' && j.result) {
+        document.getElementById('resultArea').style.display = 'block';
+        const name = (j.result.zip_path || '').split(/[/\\]/).pop();
+        document.getElementById('metricsGrid').innerHTML = `
+          <div class="mcard"><div class="k">匯出老師</div><div class="v ok">${j.result.teacher_name || ''}</div></div>
+          <div class="mcard"><div class="k">大小</div><div class="v ok">${j.result.size_mb || '-'} MB</div></div>
+          <div class="mcard"><div class="k">檔案數</div><div class="v ok">${j.result.file_count || '-'}</div></div>`;
+        document.querySelector('#qcTable tbody').innerHTML = '';
+        document.getElementById('reportText').textContent = j.result.zip_path || '';
+        document.getElementById('resultLinks').innerHTML = name
+          ? `<a href="/api/exports/${encodeURIComponent(name)}" download>下載參數庫 ZIP（再上傳 Google Drive 給同事）</a>`
+          : '';
+        document.getElementById('resultVideo').removeAttribute('src');
+      }
+      if (j.type === 'import_library' && j.result) {
+        alert(`匯入完成：${j.result.teacher_name || j.result.teacher_id}`);
+      }
+    } else if (j.status === 'ERROR') {
+      clearInterval(pollTimer);
+      alert('任務失敗：' + j.error);
+    }
+  }, 3000);
+}
+
+async function exportLibrary() {
+  const tid = document.getElementById('teacherSelect').value;
+  if (!tid) return alert('請先在左側選一位老師');
+  const fd = new FormData();
+  fd.append('include_train', document.getElementById('exportIncludeTrain').checked ? '1' : '0');
+  fd.append('include_source', '0');
+  const res = await fetch(`/api/teachers/${encodeURIComponent(tid)}/export`, { method:'POST', body:fd }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  watchJob(res.job_id, '匯出參數庫');
+}
+
+async function importLibrary() {
+  const f = document.getElementById('importZip').files[0];
+  if (!f) return alert('請先拖放或選擇參數庫 ZIP');
+  const fd = new FormData();
+  fd.append('library_zip', f);
+  fd.append('overwrite', document.getElementById('importOverwrite').checked ? '1' : '0');
+  const res = await fetch('/api/teachers/import', { method:'POST', body:fd }).then(x => x.json());
+  if (res.detail) return alert(res.detail);
+  watchJob(res.job_id, '匯入參數庫');
+}
+
+function renderResult(jid, res) {
+  const m = res.metrics || {};
+  const deliv = res.delivery || {};
+  const carrierLabel = {
+    upload: '自己提供的正面半身片',
+    greenscreen: '綠幕＋背景圖合成',
+    chroma: '綠幕＋背景圖合成',
+    library: '參數庫驗證載體',
+    catalog: '目錄集數載體',
+    provided: '自己提供的正面半身片',
+    train_a_carrier: '參數庫驗證載體',
+  }[res.carrier_mode] || (res.carrier_label || res.carrier_mode || '-');
+  document.getElementById('resultArea').style.display = 'block';
+  const scoreTxt = (m.qc_score != null)
+    ? `${m.qc_score}/${m.qc_score_max || 100}（${m.qc_grade || '-'}）`
+    : '-';
+  const verdictClass = String(m.verdict || '').includes('通過') ? 'ok' : 'warn';
+  const cards = [
+    ['類型', res.mode === 'trial' ? '試產驗證 C' : '正式量產 C', 'ok'],
+    ['綜合評分', scoreTxt, verdictClass],
+    ['綜合判定', m.verdict || '-', verdictClass],
+    ['使用參數庫', res.library_version || '（單一套）', 'ok'],
+    ['載體來源', carrierLabel, 'ok'],
+    ['倉庫資料夾', deliv.folder || '（未歸檔）', deliv.folder ? 'ok' : 'warn'],
+  ];
+  document.getElementById('metricsGrid').innerHTML = cards.map(
+    ([k,v,c]) => `<div class="mcard"><div class="k">${k}</div><div class="v ${c}" style="font-size:14px;word-break:break-all;">${v}</div></div>`
+  ).join('');
+
+  const tbody = document.querySelector('#qcTable tbody');
+  const items = m.qc_items || [];
+  tbody.innerHTML = items.length
+    ? items.map(it => `
+        <tr>
+          <td>${it.name || ''}</td>
+          <td>${it.value || ''}</td>
+          <td><span class="badge ${it.status || 'info'}">${it.status || ''}</span></td>
+          <td>${it.threshold || ''}</td>
+          <td class="meaning">${it.meaning || ''}</td>
+        </tr>`).join('')
+    : `<tr><td colspan="5" class="meaning">此成片尚無品管明細（舊任務）。新生成的 C 會列出各項意義。</td></tr>`;
+
+  document.getElementById('reportText').textContent = res.report_text || '';
+  document.getElementById('resultLinks').innerHTML = `
+    <a href="/api/jobs/${jid}/video" download>下載成片 C</a>
+    <a href="/api/jobs/${jid}/report" download>下載 TXT 報告</a>
+    <a href="/api/jobs/${jid}/qc.md" download>下載 MD 計分卡</a>
+    <a href="/api/jobs/${jid}/metrics.json" download>下載 JSON 指標</a>
+  `;
+  document.getElementById('resultVideo').src = `/api/jobs/${jid}/video`;
+}
+
+init();
+</script>
+</body>
+</html>
