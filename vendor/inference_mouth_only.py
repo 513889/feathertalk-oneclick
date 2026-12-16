@@ -40,6 +40,7 @@ from face_utils import (
 )
 from model import IMAGE_SIZE, MODEL_TYPES, load_visual_model
 from mouth_paste import create_mouth_paster
+from pause_gate import LookaheadMask, PauseGate, configured_alpha, gate_enabled, lookahead_enabled
 
 
 OUTPUT_FPS = 25
@@ -232,6 +233,21 @@ def run(args: argparse.Namespace, device: torch.device | None = None) -> None:
     paster = create_mouth_paster(extreme=ext_flag)
     model = load_model(args.checkpoint, device, getattr(args, "model", "auto"))
     picker = FramePicker(frame_count)
+    gate = None
+    lookahead = None
+    drive_wav = str(getattr(args, "direct_bt709_wav", "") or getattr(args, "audio_wav", "") or "").strip()
+    if gate_enabled() or lookahead_enabled():
+        if not drive_wav:
+            raise RuntimeError("FT_PAUSE_GATE / FT_PAUSE_LOOKAHEAD need --direct_bt709_wav or --audio_wav")
+        if gate_enabled():
+            gate = PauseGate.from_wav(drive_wav, int(features.shape[0]), alpha=configured_alpha())
+            print(
+                f"[PAUSE_GATE] pauses={len(gate.pauses)} alpha={gate.alpha:.3f} tail=8 release=3",
+                flush=True,
+            )
+        if lookahead_enabled():
+            lookahead = LookaheadMask.from_wav(drive_wav, features, half_window=int(model.audio_half_window))
+            print(f"[PAUSE_LOOKAHEAD] pauses={len(lookahead.pauses)} half={model.audio_half_window}", flush=True)
     print(f"mouth-only composite (extreme={ext_choice}, offset_50hz={off_50hz:+d}): collar, lapel mic, neck and cheeks stay original", flush=True)
     with torch.no_grad():
         for frame_index in range(features.shape[0]):
@@ -241,14 +257,19 @@ def run(args: argparse.Namespace, device: torch.device | None = None) -> None:
             model_input, _face_crop, bbox, _original_size, landmarks = prepare_model_input(
                 image, landmark_path, device
             )
+            audio_features = features
+            if lookahead is not None:
+                audio_features = lookahead.maybe_mask(features, frame_index, int(model.audio_half_window))
             audio = reshape_audio_feat(
-                gather_audio_window(features, frame_index, half_window=model.audio_half_window),
+                gather_audio_window(audio_features, frame_index, half_window=model.audio_half_window),
                 raw_hubert=model.raw_hubert_audio,
             ).unsqueeze(0).to(device)
             prediction = model(model_input, audio)[0]
             prediction = (
                 prediction.cpu().numpy().transpose(1, 2, 0) * 255.0
             ).clip(0, 255).astype(np.uint8)
+            if gate is not None:
+                prediction = gate.apply(frame_index, prediction)
             paster.paste(image, prediction, bbox, landmarks)
             if enc_proc is not None:
                 assert enc_proc.stdin is not None
